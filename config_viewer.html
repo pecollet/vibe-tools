@@ -216,6 +216,12 @@
       position: relative;
     }
 
+    th.docs {
+      cursor: default;
+      text-align: right;
+      width: 88px;
+    }
+
     th .sort {
       position: absolute;
       right: 10px;
@@ -234,16 +240,33 @@
     }
 
     td.key {
-      width: 46%;
+      width: 44%;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
       color: #eaf2ff;
       word-break: break-word;
     }
 
     td.val {
-      width: 54%;
       color: rgba(231, 238, 252, 0.95);
       word-break: break-word;
+    }
+
+    td.docs {
+      width: 88px;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    td.docs a {
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 650;
+      text-decoration: none;
+    }
+
+    td.docs a:hover {
+      color: var(--accent2);
+      text-decoration: underline;
     }
 
     td.val pre {
@@ -337,12 +360,13 @@
         <table id="table" aria-label="Config properties">
           <thead>
             <tr>
-              <th data-col="key" style="width:46%">Key <span class="sort" id="sortKey">↕</span></th>
-              <th data-col="value" style="width:54%">Value <span class="sort" id="sortVal">↕</span></th>
+              <th data-col="key" style="width:44%">Key <span class="sort" id="sortKey">↕</span></th>
+              <th data-col="value">Value <span class="sort" id="sortVal">↕</span></th>
+              <th class="docs">Docs</th>
             </tr>
           </thead>
           <tbody id="tbody">
-            <tr><td colspan="2" class="empty">Drop a file to see parsed properties.</td></tr>
+            <tr><td colspan="3" class="empty">Drop a file to see parsed properties.</td></tr>
           </tbody>
         </table>
       </div>
@@ -357,6 +381,8 @@
      * - Keeps repeated keys as arrays (e.g., server.jvm.additional)
      * - Preserves value exactly as provided (minus surrounding whitespace)
      */
+
+    const DOCS_URL_PREFIX = 'https://neo4j.com/docs/operations-manual/current/configuration/configuration-settings/#config_';
 
     const state = {
       entries: /** @type {{ key: string, values: string[] }[]} */ ([]),
@@ -383,7 +409,7 @@
     }
 
     function resetUIEmpty() {
-      el.tbody.innerHTML = '<tr><td colspan="2" class="empty">Drop a file to see parsed properties.</td></tr>';
+      el.tbody.innerHTML = '<tr><td colspan="3" class="empty">Drop a file to see parsed properties.</td></tr>';
       el.rows.textContent = '0';
       el.total.textContent = '0';
       el.fileName.textContent = '';
@@ -507,16 +533,18 @@
       }
 
       if (view.length === 0) {
-        el.tbody.innerHTML = '<tr><td colspan="2" class="empty">No matches for the current filter.</td></tr>';
+        el.tbody.innerHTML = '<tr><td colspan="3" class="empty">No matches for the current filter.</td></tr>';
         return;
       }
 
       const rowsHtml = view.map(e => {
         const valuesJoined = e.values.join('\n');
+        const docsUrl = DOCS_URL_PREFIX + encodeURIComponent(e.key);
         return `
           <tr>
             <td class="key">${escapeHtml(e.key)}</td>
             <td class="val"><pre>${escapeHtml(valuesJoined)}</pre></td>
+            <td class="docs"><a href="${escapeHtml(docsUrl)}" target="_blank" rel="noopener noreferrer" title="Neo4j docs for ${escapeHtml(e.key)}">docs ↗</a></td>
           </tr>
         `;
       }).join('');
