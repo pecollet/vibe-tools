@@ -36,6 +36,7 @@
       display: flex;
       gap: 16px;
       align-items: center;
+      flex-wrap: wrap;
       border-bottom: 1px solid var(--border);
       background: rgba(11, 15, 23, 0.65);
       backdrop-filter: blur(10px);
@@ -55,6 +56,7 @@
       display: flex;
       gap: 12px;
       align-items: center;
+      flex-wrap: wrap;
       min-width: 0;
     }
 
@@ -201,9 +203,11 @@
     }
 
     th, td {
-      padding: 10px 12px;
+      padding: 8px 10px;
       border-bottom: 1px solid rgba(35, 48, 74, 0.7);
       vertical-align: top;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
 
     th {
@@ -216,10 +220,19 @@
       position: relative;
     }
 
-    th.docs {
+    th.nosort {
       cursor: default;
+    }
+
+    th.col-key { width: 18%; }
+    th.col-val { width: 14%; }
+    th.col-desc { width: 30%; }
+    th.col-valid { width: 18%; }
+    th.col-labels { width: 14%; }
+
+    th.docs {
       text-align: right;
-      width: 88px;
+      width: 6%;
     }
 
     th .sort {
@@ -240,21 +253,72 @@
     }
 
     td.key {
-      width: 44%;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
       color: #eaf2ff;
-      word-break: break-word;
     }
 
     td.val {
       color: rgba(231, 238, 252, 0.95);
-      word-break: break-word;
+    }
+
+    td.desc, td.valid {
+      color: rgba(201, 214, 237, 0.95);
+      font-size: 12px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+    }
+
+    .taglist {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.35;
+      white-space: normal;
+    }
+
+    .tag.enterprise { border-color: rgba(90, 167, 255, 0.55); color: #9cc7ff; }
+    .tag.dynamic { border-color: rgba(139, 233, 253, 0.55); color: #8be9fd; }
+    .tag.new { border-color: rgba(126, 231, 165, 0.5); color: #9af0c2; }
+    .tag.deprecated { border-color: rgba(255, 107, 107, 0.6); color: #ff9a9a; }
+    .tag.changed, .tag.renamed { border-color: rgba(245, 193, 108, 0.6); color: #f5c16c; }
+
+    .valLine {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 12px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .valLine.differs {
+      background: rgba(245, 193, 108, 0.18);
+      box-shadow: inset 3px 0 0 #e2b15a;
+      border-radius: 4px;
+      padding: 1px 6px;
+      margin: 1px 0;
+    }
+
+    .defaultNote {
+      margin: 6px 0 0;
+      color: #e2b15a;
+      font-size: 11px;
+      line-height: 1.35;
     }
 
     td.docs {
-      width: 88px;
       text-align: right;
-      white-space: nowrap;
+      white-space: normal;
     }
 
     td.docs a {
@@ -312,7 +376,7 @@
     @media (min-width: 1100px) {
       header { padding-left: 28px; padding-right: 28px; }
       main { padding-left: 26px; padding-right: 26px; }
-      td, th { padding-left: 16px; padding-right: 16px; }
+      td, th { padding-left: 12px; padding-right: 12px; }
     }
   </style>
 </head>
@@ -330,8 +394,10 @@
         <span style="opacity:.75">/</span>
         <strong id="total">0</strong>
       </div>
-      <div class="pill" title="How repeated keys are shown">
-        <span class="badge">Repeated keys → multi-line values</span>
+      <div class="pill" id="docsStatus" title="Descriptions, valid values, defaults, and labels from the Neo4j operations manual">Loading reference…</div>
+      <div class="pill" id="diffPill" title="Settings whose value differs from the documented default" hidden>
+        <span>Differ</span>
+        <strong id="diffCount">0</strong>
       </div>
       <div class="btn" id="clearBtn" title="Clear table">🧹 Clear</div>
     </div>
@@ -343,6 +409,7 @@
         <p class="title">Drop a key=value config file here</p>
         <p class="hint">
           Comments and empty lines are removed automatically. Supports repeated keys (e.g. <code>server.jvm.additional</code>) — all values are kept.
+          Values that differ from the documented default are highlighted.
           <br />
           Comment lines starting with <code>#</code> or <code>;</code> are ignored.
         </p>
@@ -360,13 +427,16 @@
         <table id="table" aria-label="Config properties">
           <thead>
             <tr>
-              <th data-col="key" style="width:44%">Key <span class="sort" id="sortKey">↕</span></th>
-              <th data-col="value">Value <span class="sort" id="sortVal">↕</span></th>
-              <th class="docs">Docs</th>
+              <th class="col-key" data-col="key">Key <span class="sort" id="sortKey">↕</span></th>
+              <th class="col-val" data-col="value">Value <span class="sort" id="sortVal">↕</span></th>
+              <th class="nosort col-desc">Description</th>
+              <th class="nosort col-valid">Valid values</th>
+              <th class="nosort col-labels">Labels</th>
+              <th class="nosort docs">Docs</th>
             </tr>
           </thead>
           <tbody id="tbody">
-            <tr><td colspan="3" class="empty">Drop a file to see parsed properties.</td></tr>
+            <tr><td colspan="6" class="empty">Drop a file to see parsed properties.</td></tr>
           </tbody>
         </table>
       </div>
@@ -382,12 +452,33 @@
      * - Preserves value exactly as provided (minus surrounding whitespace)
      */
 
-    const DOCS_URL_PREFIX = 'https://neo4j.com/docs/operations-manual/current/configuration/configuration-settings/#config_';
+    const DOCS_PAGE_URL = 'https://neo4j.com/docs/operations-manual/current/configuration/configuration-settings/';
+    // The published page does not send Access-Control-Allow-Origin, so a page opened
+    // from disk cannot read it. The AsciiDoc source of that same page does.
+    const DOCS_SOURCE_URLS = [
+      'https://cdn.jsdelivr.net/gh/neo4j/docs-operations@main/modules/ROOT/pages/configuration/configuration-settings.adoc',
+      'https://raw.githubusercontent.com/neo4j/docs-operations/main/modules/ROOT/pages/configuration/configuration-settings.adoc'
+    ];
+    const COLS = 6;
+
+    const BYTE_FACTORS = {
+      b: 1,
+      k: 1024, kb: 1024, kib: 1024,
+      m: 1024 ** 2, mb: 1024 ** 2, mib: 1024 ** 2,
+      g: 1024 ** 3, gb: 1024 ** 3, gib: 1024 ** 3,
+      t: 1024 ** 4, tb: 1024 ** 4, tib: 1024 ** 4,
+      p: 1024 ** 5, pb: 1024 ** 5, pib: 1024 ** 5,
+      e: 1024 ** 6, eb: 1024 ** 6, eib: 1024 ** 6
+    };
+    const DURATION_MS = { ns: 1e-6, us: 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
 
     const state = {
       entries: /** @type {{ key: string, values: string[] }[]} */ ([]),
       sort: { col: 'key', dir: 'asc' },
-      filter: ''
+      filter: '',
+      docsExact: /** @type {Map<string, DocsMeta>} */ (new Map()),
+      docsTemplates: /** @type {{ re: RegExp, meta: DocsMeta }[]} */ ([]),
+      docsReady: false
     };
 
     const el = {
@@ -402,6 +493,9 @@
       clearBtn: document.getElementById('clearBtn'),
       sortKey: document.getElementById('sortKey'),
       sortVal: document.getElementById('sortVal'),
+      docsStatus: document.getElementById('docsStatus'),
+      diffPill: document.getElementById('diffPill'),
+      diffCount: document.getElementById('diffCount'),
     };
 
     function setError(msg) {
@@ -409,7 +503,8 @@
     }
 
     function resetUIEmpty() {
-      el.tbody.innerHTML = '<tr><td colspan="3" class="empty">Drop a file to see parsed properties.</td></tr>';
+      el.tbody.innerHTML = `<tr><td colspan="${COLS}" class="empty">Drop a file to see parsed properties.</td></tr>`;
+      el.diffPill.hidden = true;
       el.rows.textContent = '0';
       el.total.textContent = '0';
       el.fileName.textContent = '';
@@ -504,7 +599,15 @@
         for (const v of e.values) {
           if ((v ?? '').toLowerCase().includes(f)) return true;
         }
-        return false;
+        const meta = lookupDocs(e.key);
+        if (!meta) return false;
+        const hay = [
+          meta.description,
+          meta.validValues,
+          meta.hasDefault ? meta.defaultValue : '',
+          ...meta.labels.map(l => l.text)
+        ].join('\n').toLowerCase();
+        return hay.includes(f);
       });
     }
 
@@ -533,23 +636,370 @@
       }
 
       if (view.length === 0) {
-        el.tbody.innerHTML = '<tr><td colspan="3" class="empty">No matches for the current filter.</td></tr>';
+        el.tbody.innerHTML = `<tr><td colspan="${COLS}" class="empty">No matches for the current filter.</td></tr>`;
+        updateDiffCount(state.entries);
         return;
       }
 
       const rowsHtml = view.map(e => {
-        const valuesJoined = e.values.join('\n');
-        const docsUrl = DOCS_URL_PREFIX + encodeURIComponent(e.key);
+        const meta = lookupDocs(e.key);
+        const fragment = meta && meta.anchor ? meta.anchor : ('config_' + e.key);
+        const docsUrl = DOCS_PAGE_URL + '#' + encodeURIComponent(fragment);
+        const compared = e.values.map(v => ({
+          value: v,
+          differs: !!(meta && meta.hasDefault && !sameValue(v, meta.defaultValue))
+        }));
+        const anyDiffer = compared.some(v => v.differs);
+        const valueHtml = compared.map(v =>
+          `<div class="valLine${v.differs ? ' differs' : ''}">${escapeHtml(v.value)}</div>`
+        ).join('');
+        const defaultHtml = anyDiffer
+          ? `<p class="defaultNote">default: ${escapeHtml(meta.defaultValue)}</p>`
+          : '';
+        const labelsHtml = meta && meta.labels.length
+          ? `<div class="taglist">${meta.labels.map(l =>
+              `<span class="tag ${escapeHtml(l.kind)}">${escapeHtml(l.text)}</span>`
+            ).join('')}</div>`
+          : '';
         return `
           <tr>
             <td class="key">${escapeHtml(e.key)}</td>
-            <td class="val"><pre>${escapeHtml(valuesJoined)}</pre></td>
+            <td class="val">${valueHtml}${defaultHtml}</td>
+            <td class="desc">${escapeHtml(meta ? meta.description : '')}</td>
+            <td class="valid">${escapeHtml(meta ? meta.validValues : '')}</td>
+            <td class="labels">${labelsHtml}</td>
             <td class="docs"><a href="${escapeHtml(docsUrl)}" target="_blank" rel="noopener noreferrer" title="Neo4j docs for ${escapeHtml(e.key)}">docs ↗</a></td>
           </tr>
         `;
       }).join('');
 
       el.tbody.innerHTML = rowsHtml;
+      updateDiffCount(state.entries);
+    }
+
+    function updateDiffCount(entries) {
+      if (!state.docsReady || entries.length === 0) {
+        el.diffPill.hidden = true;
+        return;
+      }
+      let n = 0;
+      for (const e of entries) {
+        const meta = lookupDocs(e.key);
+        if (!meta || !meta.hasDefault) continue;
+        if (e.values.some(v => !sameValue(v, meta.defaultValue))) n++;
+      }
+      el.diffCount.textContent = String(n);
+      el.diffPill.hidden = n === 0;
+    }
+
+    function setDocsStatus(msg) {
+      el.docsStatus.textContent = msg || '';
+    }
+
+    function lookupDocs(key) {
+      const exact = state.docsExact.get(key);
+      if (exact) return exact;
+      for (const t of state.docsTemplates) {
+        if (t.re.test(key)) return t.meta;
+      }
+      return null;
+    }
+
+    function installDocs(map) {
+      state.docsExact = map;
+      state.docsTemplates = [];
+      for (const [key, meta] of map) {
+        if (key.includes('<') && key.includes('>')) {
+          state.docsTemplates.push({ re: templateToRegExp(key), meta });
+        }
+      }
+      state.docsReady = true;
+    }
+
+    function templateToRegExp(name) {
+      const pieces = name.split(/<[^>]*>/);
+      const body = pieces.map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^.]+');
+      return new RegExp('^' + body + '$');
+    }
+
+    function unquote(v) {
+      let s = String(v ?? '').trim();
+      if (s.length >= 2) {
+        const a = s[0];
+        const b = s[s.length - 1];
+        if ((a === '"' && b === '"') || (a === "'" && b === "'")) s = s.slice(1, -1).trim();
+      }
+      return s;
+    }
+
+    function canonicalToken(v) {
+      const withUnit = v.match(/^(-?\d+(?:\.\d+)?)([a-zA-Z]+)$/);
+      if (withUnit && Number.isFinite(Number(withUnit[1]))) {
+        return String(Number(withUnit[1])) + withUnit[2].toLowerCase();
+      }
+      if (/^-?\d+(?:\.\d+)?$/.test(v) && Number.isFinite(Number(v))) return String(Number(v));
+      return v;
+    }
+
+    function parseDuration(v) {
+      const m = v.match(/^(-?\d+(?:\.\d+)?)(ns|us|ms|s|m|h|d)$/i);
+      if (!m) return null;
+      return Number(m[1]) * DURATION_MS[m[2].toLowerCase()];
+    }
+
+    function parseBytes(v) {
+      const m = v.match(/^(-?\d+(?:\.\d+)?)([a-zA-Z]+)$/);
+      if (!m) return null;
+      const unit = m[2].toLowerCase();
+      if (unit === 'm') return null;
+      const factor = BYTE_FACTORS[unit];
+      if (factor == null) return null;
+      return Number(m[1]) * factor;
+    }
+
+    function sameValue(actual, expected) {
+      const a = unquote(actual);
+      const b = unquote(expected);
+      if (a === b) return true;
+      if (a.toLowerCase() === b.toLowerCase() && /^(true|false)$/i.test(b)) return true;
+      if (canonicalToken(a) === canonicalToken(b)) return true;
+      const da = parseDuration(a);
+      const db = parseDuration(b);
+      if (da != null && db != null && Math.abs(da - db) < 1e-6) return true;
+      const ba = parseBytes(a);
+      const bb = parseBytes(b);
+      if (ba != null && bb != null && ba === bb) return true;
+      return false;
+    }
+
+    function labelKindFromClass(className) {
+      const c = className || '';
+      if (c.includes('enterprise')) return 'enterprise';
+      if (c.includes('dynamic')) return 'dynamic';
+      if (c.includes('deprecated')) return 'deprecated';
+      if (c.includes('renamed')) return 'renamed';
+      if (c.includes('changed')) return 'changed';
+      if (c.includes('new')) return 'new';
+      return 'other';
+    }
+
+    function roleToLabel(role) {
+      const name = String(role || '').replace(/^label--/, '');
+      if (name === 'enterprise-edition') return { text: 'Enterprise Edition', kind: 'enterprise' };
+      if (name === 'dynamic') return { text: 'Dynamic', kind: 'dynamic' };
+      const m = name.match(/^(new|deprecated|changed|renamed)(?:-(.+))?$/);
+      if (!m) return null;
+      const titles = {
+        new: 'Introduced in',
+        deprecated: 'Deprecated in',
+        changed: 'Changed in',
+        renamed: 'Renamed in'
+      };
+      const kind = m[1] === 'new' ? 'new' : m[1];
+      const text = m[2] ? `${titles[m[1]]} ${m[2]}` : titles[m[1]].replace(/ in$/, '');
+      return { text, kind };
+    }
+
+    function cellBlocksText(cell) {
+      const clone = cell.cloneNode(true);
+      clone.querySelectorAll('span.label').forEach(n => n.remove());
+      const blocks = [...clone.querySelectorAll('p, li')];
+      if (blocks.length) {
+        return blocks.map(block => {
+          const prefix = block.tagName === 'LI' ? '• ' : '';
+          return prefix + block.textContent.replace(/\s+/g, ' ').trim();
+        }).filter(Boolean).join('\n');
+      }
+      return clone.textContent.replace(/\s+/g, ' ').trim();
+    }
+
+    function defaultFromCell(cell) {
+      const clone = cell.cloneNode(true);
+      clone.querySelectorAll('span.label').forEach(n => n.remove());
+      const code = clone.querySelector('code');
+      const value = (code ? code.textContent : clone.textContent).replace(/\s+/g, ' ').trim();
+      if (!value) return { hasDefault: false, value: '' };
+      return { hasDefault: true, value };
+    }
+
+    function emptyMeta() {
+      return { description: '', validValues: '', defaultValue: '', hasDefault: false, labels: [], anchor: '' };
+    }
+
+    function parseDocsHtml(html) {
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const map = new Map();
+      const headings = [...doc.querySelectorAll('[id^="config_"]')];
+      for (const heading of headings) {
+        const code = heading.querySelector('code');
+        const codeName = code ? code.textContent.replace(/\s+/g, ' ').trim() : '';
+        const idName = heading.id.startsWith('config_') ? heading.id.slice('config_'.length) : heading.id;
+        const key = codeName || idName;
+        if (!key) continue;
+
+        let table = null;
+        const sectionNodes = [heading];
+        let sib = heading.nextElementSibling;
+        while (sib && !/^H[23]$/.test(sib.tagName)) {
+          sectionNodes.push(sib);
+          if (!table && sib.tagName === 'TABLE') table = sib;
+          else if (!table && sib.querySelector) {
+            const nested = sib.querySelector('table');
+            if (nested) table = nested;
+          }
+          sib = sib.nextElementSibling;
+        }
+
+        const labels = [];
+        const seen = new Set();
+        for (const node of sectionNodes) {
+          const spans = node.matches && node.matches('span.label')
+            ? [node, ...node.querySelectorAll('span.label')]
+            : [...node.querySelectorAll('span.label')];
+          for (const span of spans) {
+            const text = span.textContent.replace(/\s+/g, ' ').trim();
+            if (!text || seen.has(text)) continue;
+            seen.add(text);
+            labels.push({ text, kind: labelKindFromClass(span.className) });
+          }
+        }
+
+        const meta = emptyMeta();
+        meta.labels = labels;
+        meta.anchor = heading.id;
+        if (table) {
+          for (const tr of table.querySelectorAll('tr')) {
+            const cells = tr.querySelectorAll('td');
+            if (cells.length < 2) continue;
+            const name = cells[0].textContent.replace(/\s+/g, ' ').trim();
+            if (name === 'Description') meta.description = cellBlocksText(cells[1]);
+            else if (name === 'Valid values') meta.validValues = cellBlocksText(cells[1]);
+            else if (name === 'Default value') {
+              const parsed = defaultFromCell(cells[1]);
+              meta.hasDefault = parsed.hasDefault;
+              meta.defaultValue = parsed.value;
+            }
+          }
+        }
+        map.set(key, meta);
+        if (idName && idName !== key) map.set(idName, meta);
+      }
+      return map;
+    }
+
+    function adocToText(raw) {
+      let s = String(raw || '').replace(/\r/g, '');
+      s = s.replace(/label:[a-zA-Z0-9_-]+\[[^\]]*\]/g, '');
+      s = s.replace(/xref:[^\[]*\[([^\]]*)\]/g, (_, t) => t);
+      s = s.replace(/<<[^,>]+,([^>]+)>>/g, (_, t) => t);
+      s = s.replace(/link:[^\[]*\[([^\]]*)\]/g, '$1');
+      s = s.replace(/\+\+\+([\s\S]*?)\+\+\+/g, '$1');
+      s = s.replace(/^\* /gm, '• ');
+      s = s.replace(/`([^`]+)`/g, '$1');
+      s = s.replace(/\*([^*\n]+)\*/g, '$1');
+      s = s.replace(/(^|\s)_([^_\n]+)_(?=\s|$)/g, '$1$2');
+      s = s.replace(/^NOTE:\s*/gm, '');
+      s = s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      return s;
+    }
+
+    function parseAdocDefault(raw) {
+      if (raw == null) return { hasDefault: false, value: '' };
+      let s = String(raw).replace(/label:[a-zA-Z0-9_-]+\[[^\]]*\]/g, ' ');
+      s = s.replace(/\+\+\+([\s\S]*?)\+\+\+/g, '$1');
+      s = s.replace(/\s+/g, ' ').trim();
+      if (!s) return { hasDefault: false, value: '' };
+      return { hasDefault: true, value: s };
+    }
+
+    function parseAdocTable(body) {
+      const rows = {};
+      const marks = [...body.matchAll(/^\|([^\n]+)\n([a-z])\|/gm)];
+      for (let i = 0; i < marks.length; i++) {
+        const name = marks[i][1].trim();
+        const start = marks[i].index + marks[i][0].length;
+        const end = i + 1 < marks.length ? marks[i + 1].index : body.length;
+        rows[name] = body.slice(start, end).trim();
+      }
+      return rows;
+    }
+
+    function parseDocsAdoc(text) {
+      const map = new Map();
+      const roleByKey = new Map();
+      for (const m of text.matchAll(/\[role=([^\]]+)\]\s*\[\[config_([^\]]+)\]\]/g)) {
+        roleByKey.set(m[2], m[1].split(/\s+/));
+      }
+      for (const part of text.split(/(?=\[\[config_)/)) {
+        const idm = part.match(/^\[\[config_([^\]]+)\]\]/);
+        if (!idm) continue;
+        const heading = part.match(/^={2,}\s+`([^`]+)`/m);
+        const key = (heading ? heading[1] : idm[1]).trim();
+        const meta = emptyMeta();
+        meta.anchor = 'config_' + idm[1].replace(/[<>]/g, '-');
+        const seen = new Set();
+        const pushLabel = (textLabel, kind) => {
+          const labelText = String(textLabel || '').trim();
+          if (!labelText || seen.has(labelText)) return;
+          seen.add(labelText);
+          meta.labels.push({ text: labelText, kind: kind || 'other' });
+        };
+        for (const role of roleByKey.get(idm[1]) || []) {
+          const lab = roleToLabel(role);
+          if (lab) pushLabel(lab.text, lab.kind);
+        }
+        for (const lm of part.matchAll(/label:([a-zA-Z0-9_-]+)\[([^\]]*)\]/g)) {
+          const lab = roleToLabel('label--' + lm[1]);
+          pushLabel(lm[2], lab ? lab.kind : 'other');
+        }
+        const tableMatch = part.match(/\|===\n([\s\S]*?)\n\|===/);
+        if (tableMatch) {
+          const rows = parseAdocTable(tableMatch[1]);
+          meta.description = adocToText(rows['Description'] || '');
+          meta.validValues = adocToText(rows['Valid values'] || '');
+          if (Object.prototype.hasOwnProperty.call(rows, 'Default value')) {
+            const parsed = parseAdocDefault(rows['Default value']);
+            meta.hasDefault = parsed.hasDefault;
+            meta.defaultValue = parsed.value;
+          }
+        }
+        map.set(key, meta);
+      }
+      return map;
+    }
+
+    async function fetchText(url) {
+      const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return await res.text();
+    }
+
+    function parseDocsText(text) {
+      if (text.includes('<h3') && text.includes('id="config_')) return parseDocsHtml(text);
+      if (text.includes('[[config_')) return parseDocsAdoc(text);
+      throw new Error('Unrecognized configuration reference');
+    }
+
+    async function loadDocs() {
+      setDocsStatus('Loading reference…');
+      const urls = [DOCS_PAGE_URL, ...DOCS_SOURCE_URLS];
+      let lastErr = null;
+      for (const url of urls) {
+        try {
+          const text = await fetchText(url);
+          const parsed = parseDocsText(text);
+          if (!parsed || parsed.size < 50) throw new Error('Reference did not contain configuration settings');
+          installDocs(parsed);
+          setDocsStatus(parsed.size + ' settings in reference');
+          if (state.entries.length) renderTable();
+          return;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      console.error(lastErr);
+      state.docsReady = false;
+      setDocsStatus('Reference unavailable');
     }
 
     async function readFile(file) {
@@ -645,6 +1095,7 @@
 
     // Initial
     resetUIEmpty();
+    loadDocs();
   </script>
 </body>
 </html>
