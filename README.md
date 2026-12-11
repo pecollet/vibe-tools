@@ -6,7 +6,6 @@ A repository of small tools built using genAI
 - [plot_csv_metrics](https://pecollet.github.io/vibe-tools/plot_csv_metrics)
 - [rolling_distribution](https://pecollet.github.io/vibe-tools/rolling_distribution)
 - [config_viewer](https://pecollet.github.io/vibe-tools/config_viewer)
-- [query_log_timeline](https://pecollet.github.io/vibe-tools/query_log_timeline)
 - [query_log_swimlanes](https://pecollet.github.io/vibe-tools/query_log_swimlanes)
 - [aura_hc_shortcuts](https://pecollet.github.io/vibe-tools/aura_hc_shortcuts)
 - [hc_most_costly_2_desktop](https://pecollet.github.io/vibe-tools/hc_most_costly_2_desktop)
@@ -38,10 +37,6 @@ https://github.com/user-attachments/assets/655ae0bd-95de-4830-89ac-817ad2f2f791
 ### [config_viewer](https://pecollet.github.io/vibe-tools/config_viewer)
 Drop a config file and view the config settings in a searchable/sortable table, without the clutter of comments.
 <img width="1048" height="932" alt="image" src="https://github.com/user-attachments/assets/fc80dd08-d1f9-45bf-99d2-b44aecefa31a" />
-
-### [query_log_timeline](https://pecollet.github.io/vibe-tools/query_log_timeline)
-View query counts on a timeline
-<img width="926" height="840" alt="image" src="https://github.com/user-attachments/assets/f38e6c6f-ecdd-4cdf-abdd-8beecd020b04" />
 
 ### [query_log_swimlanes](https://pecollet.github.io/vibe-tools/query_log_swimlanes)
 View Cypher query executions in a swimlane chart
