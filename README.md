@@ -10,6 +10,7 @@ A repository of small tools built using genAI
 - [aura_hc_shortcuts](https://pecollet.github.io/vibe-tools/aura_hc_shortcuts)
 - [hc_most_costly_2_desktop](https://pecollet.github.io/vibe-tools/hc_most_costly_2_desktop)
 - [doppelgrapher](https://pecollet.github.io/vibe-tools/doppelgrapher)
+- [model_from_cypher](https://pecollet.github.io/vibe-tools/model_from_cypher)
 
 ## Descriptions
 
@@ -75,6 +76,13 @@ Generate a synthetic Neo4j graph that reproduces the shape of a source graph (la
 - Connect to a target (empty) Neo4j database with the Neo4j JS driver (URL/user remembered in local storage)
 - Pick a scale factor (0–200% of the source counts), review/edit the generated Cypher (constraints, indexes, per-label node loads, per-type relationship loads), uncheck anything to exclude it
 - Ingest with per-step progress bars and a success/failure log. Node/relationship loads use batched `CALL {…} IN [CONCURRENT] TRANSACTIONS`, `synthetic_id` node keys, and normal-distribution source/target picks (weighted random label picks for ambiguous n-n relationship types)
+
+### [model_from_cypher](https://pecollet.github.io/vibe-tools/model_from_cypher)
+Paste a Cypher query and get a small sample graph it can run against, drawn with the Neo4j Visualization Library (NVL) — all in the browser, using the [Relate](https://relatedb.ai) embedded graph database compiled to WebAssembly.
+- Parses the query's graph patterns (node/relationship patterns, label & type expressions, variable-length and quantified paths, `EXISTS {}` / pattern predicates, `UNION`, `CALL {}`) and its `WHERE` predicates
+- Instantiates N copies of the patterns with property values chosen to satisfy the predicates (equality, ranges, `IN`, `STARTS WITH`/`ENDS WITH`/`CONTAINS`, simple regexes, `IS NULL`, `a.x = b.y` joins, temporal bounds) and fills in the query parameters accordingly
+- Runs the query against the sample graph (writes rolled back unless "Keep query writes" is ticked), shows the results and highlights the returned nodes/relationships in the graph
+- The generated `CREATE` script and the parameters are editable, so you can tweak the data and re-run; the query is kept in the URL for sharing
 
 
 

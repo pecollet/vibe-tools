@@ -1,0 +1,1835 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Model from Cypher</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #0f1624;
+      --panel2: #111c2e;
+      --text: #e7eefc;
+      --muted: #a9b6d3;
+      --border: #23304a;
+      --accent: #5aa7ff;
+      --accent2: #8be9fd;
+      --danger: #ff6b6b;
+      --ok: #7ee2a8;
+      --warn: #ffd27a;
+      --shadow: 0 10px 40px rgba(0,0,0,.35);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+      background: radial-gradient(1200px 600px at 15% 0%, #132244 0%, rgba(19,34,68,0) 60%),
+                  radial-gradient(900px 500px at 85% 10%, #1a2e4d 0%, rgba(26,46,77,0) 55%),
+                  var(--bg);
+      color: var(--text);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      padding: 12px 18px;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      background: rgba(11, 15, 23, 0.65);
+      backdrop-filter: blur(10px);
+    }
+
+    header h1 {
+      font-size: 16px;
+      margin: 0;
+      letter-spacing: 0.3px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .spacer { flex: 1; }
+
+    .pill, .btn, select.pill, input.pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: rgba(15, 22, 36, 0.8);
+      box-shadow: var(--shadow);
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .pill strong { color: var(--text); font-weight: 650; }
+    .pill input[type=number] {
+      width: 46px; background: transparent; color: var(--text); border: 0; outline: 0; font-size: 12px;
+    }
+    .pill select { background: transparent; color: var(--text); border: 0; outline: 0; font-size: 12px; }
+    .pill select option { background: var(--panel); }
+    .pill.check { cursor: pointer; user-select: none; color: var(--text); }
+    .pill.check input { accent-color: var(--accent); margin: 0; }
+
+    .btn { cursor: pointer; user-select: none; color: var(--text); }
+    .btn:hover { border-color: rgba(90,167,255,.6); }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary { background: linear-gradient(180deg, rgba(90,167,255,.35), rgba(90,167,255,.18)); border-color: rgba(90,167,255,.7); }
+    .btn[disabled] { opacity: .45; cursor: default; }
+    .btn.small { padding: 5px 9px; border-radius: 9px; box-shadow: none; }
+
+    #status.ready { color: var(--ok); }
+    #status.error { color: var(--danger); }
+    #status .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; }
+
+    main {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(360px, 32%) 1fr;
+      gap: 12px;
+      padding: 12px;
+    }
+
+    .side {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: linear-gradient(180deg, rgba(17, 28, 46, 0.85), rgba(15, 22, 36, 0.85));
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .card-h {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .card-h .title { color: var(--text); font-weight: 650; }
+
+    textarea {
+      width: 100%;
+      resize: none;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.45;
+      padding: 10px 12px;
+      tab-size: 2;
+    }
+
+    #queryCard { flex: 0 0 auto; }
+    #query { height: 190px; }
+    #paramsCard { flex: 0 0 auto; }
+    #params { height: 70px; }
+
+    #tabsCard { flex: 1; }
+    .tabs { display: flex; gap: 4px; }
+    .tab {
+      cursor: pointer;
+      padding: 5px 10px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      color: var(--muted);
+    }
+    .tab.active { color: var(--text); border-color: var(--border); background: rgba(90,167,255,.12); }
+    .tab .badge { margin-left: 4px; font-size: 10.5px; color: var(--accent2); }
+    .tab-body { flex: 1; min-height: 0; overflow: auto; display: none; }
+    .tab-body.active { display: flex; flex-direction: column; }
+    #script { flex: 1; min-height: 120px; }
+
+    .model { padding: 10px 12px; font-size: 12.5px; }
+    .model h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 6px 0 6px; font-weight: 600; }
+    .model ul { list-style: none; margin: 0 0 10px; padding: 0; }
+    .model li { font-family: var(--mono); padding: 3px 0; line-height: 1.4; word-break: break-word; }
+    .model li.phantom { opacity: .5; }
+    .model .lbl { color: var(--accent2); }
+    .model .typ { color: #f7b267; }
+    .model .prop { color: #c3a6ff; }
+    .model .var { color: var(--text); }
+    .model .note { color: var(--muted); font-family: inherit; font-size: 11.5px; }
+    .warn { color: var(--warn); font-size: 12px; padding: 2px 0; }
+
+    .msg { padding: 8px 12px; font-size: 12px; color: var(--muted); }
+    .msg.error { color: var(--danger); white-space: pre-wrap; font-family: var(--mono); }
+    .msg.ok { color: var(--ok); }
+
+    table.results { border-collapse: collapse; width: 100%; font-size: 12px; }
+    table.results th, table.results td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    table.results th { position: sticky; top: 0; background: var(--panel2); color: var(--muted); font-weight: 600; }
+    table.results td { font-family: var(--mono); word-break: break-word; }
+
+    .graph-wrap {
+      position: relative;
+      min-height: 0;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      background: #f4f6fb;
+      box-shadow: var(--shadow);
+    }
+    #graph { position: absolute; inset: 0; }
+
+    .overlay {
+      position: absolute;
+      z-index: 5;
+      background: rgba(255,255,255,.92);
+      color: #1d2433;
+      border: 1px solid #d6dbe6;
+      border-radius: 12px;
+      box-shadow: 0 6px 24px rgba(20,30,50,.12);
+      font-size: 12px;
+    }
+    #legend { top: 10px; left: 10px; padding: 8px 10px; max-width: 45%; display: none; }
+    #legend .row { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0; }
+    .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: #1d2433; }
+    .chip.rel { border-radius: 4px; background: #e7ebf3; }
+    .chip .n { font-weight: 400; opacity: .7; }
+
+    #inspector { top: 10px; right: 10px; width: 300px; max-height: calc(100% - 70px); overflow: auto; padding: 10px 12px; display: none; }
+    #inspector .head { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+    #inspector table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    #inspector td { padding: 3px 4px; border-top: 1px solid #e3e7ef; vertical-align: top; }
+    #inspector td:first-child { color: #5b6680; white-space: nowrap; padding-right: 10px; }
+    #inspector td:last-child { font-family: var(--mono); word-break: break-word; }
+    #inspector .close { margin-left: auto; cursor: pointer; color: #5b6680; }
+
+    #graphBar { bottom: 10px; left: 10px; right: 10px; display: flex; gap: 10px; align-items: center; padding: 6px 10px; background: rgba(255,255,255,.85); }
+    #graphBar .stat { color: #3b4660; }
+    #graphBar .hl { color: #1765c1; font-weight: 600; }
+    #graphBar button {
+      cursor: pointer; border: 1px solid #cfd6e3; background: #fff; border-radius: 8px; padding: 4px 9px; font-size: 12px; color: #1d2433;
+    }
+    #graphBar button:hover { border-color: #5aa7ff; }
+    #graphBar select { border: 1px solid #cfd6e3; border-radius: 8px; padding: 3px 6px; font-size: 12px; background: #fff; color: #1d2433; }
+
+    #empty {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      color: #6b7690; font-size: 14px; text-align: center; padding: 30px; pointer-events: none;
+    }
+    kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Model from Cypher</h1>
+    <label class="pill">Example
+      <select id="examples"><option value="">— pick —</option></select>
+    </label>
+    <label class="pill" title="How many independent copies of the query pattern to instantiate">Copies
+      <input type="number" id="copies" min="1" max="10" value="3" />
+    </label>
+    <label class="pill check" title="Commit the writes performed by your query (MERGE/CREATE/SET…) instead of rolling them back">
+      <input type="checkbox" id="keepWrites" /> Keep query writes
+    </label>
+    <button class="btn primary" id="generateBtn" disabled title="Parse the query, build a sample graph, run the query (Ctrl/Cmd+Enter)">Generate &amp; run</button>
+    <button class="btn" id="runBtn" disabled title="Re-run the query against the current sample graph (Shift+Enter)">Run query only</button>
+    <div class="spacer"></div>
+    <span class="pill" id="status"><span class="dot"></span><span id="statusText">Loading Relate engine…</span></span>
+  </header>
+
+  <main>
+    <section class="side">
+      <div class="card" id="queryCard">
+        <div class="card-h"><span class="title">Cypher query</span><span class="spacer"></span><span><kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> generate</span></div>
+        <textarea id="query" spellcheck="false" placeholder="Paste or type a Cypher query, e.g.&#10;MATCH (p:Person)-[:ACTED_IN]->(m:Movie)&#10;WHERE m.released > 2000&#10;RETURN p.name, m.title"></textarea>
+      </div>
+      <div class="card" id="paramsCard">
+        <div class="card-h"><span class="title">Parameters</span><span>(JSON — filled in from the sample data, editable)</span></div>
+        <textarea id="params" spellcheck="false">{}</textarea>
+      </div>
+      <div class="card" id="tabsCard">
+        <div class="card-h">
+          <div class="tabs">
+            <span class="tab active" data-tab="model">Model</span>
+            <span class="tab" data-tab="script">Sample data</span>
+            <span class="tab" data-tab="results">Results<span class="badge" id="resultBadge"></span></span>
+          </div>
+          <span class="spacer"></span>
+          <span id="tabActions"></span>
+        </div>
+        <div class="tab-body active" id="tab-model"><div class="model" id="model"><div class="msg">The graph patterns found in the query will be listed here.</div></div></div>
+        <div class="tab-body" id="tab-script">
+          <div class="msg" id="scriptMsg">Generated Cypher that creates the sample graph. Edit it and click “Reload graph” to use your own data.</div>
+          <textarea id="script" spellcheck="false"></textarea>
+        </div>
+        <div class="tab-body" id="tab-results"><div id="results"><div class="msg">Run a query to see its results.</div></div></div>
+      </div>
+    </section>
+
+    <section class="graph-wrap">
+      <div id="graph"></div>
+      <div id="empty">The sample graph will be drawn here.</div>
+      <div class="overlay" id="legend"></div>
+      <div class="overlay" id="inspector"></div>
+      <div class="overlay" id="graphBar">
+        <span class="stat" id="graphStats">No graph</span>
+        <span class="hl" id="hlStats"></span>
+        <span class="spacer"></span>
+        <label>Layout
+          <select id="layout">
+            <option value="forceDirected">Force directed</option>
+            <option value="hierarchical">Hierarchical</option>
+            <option value="d3Force">d3-force</option>
+            <option value="circular">Circular</option>
+            <option value="grid">Grid</option>
+          </select>
+        </label>
+        <button id="clearHl" title="Show the whole graph without highlighting the query result">Clear highlight</button>
+        <button id="fitBtn">Fit</button>
+      </div>
+    </section>
+  </main>
+
+<script>
+// ==MODEL-START==
+// Heuristic Cypher pattern parser + sample-graph generator. No dependencies, so it can be tested outside the page.
+const ModelFromCypher = (() => {
+  // ---------------------------------------------------------------- tokenizer
+  function tokenize(src) {
+    const toks = [];
+    const n = src.length;
+    const isIdStart = c => /[A-Za-z_\u00C0-\uFFFF]/.test(c);
+    const isIdChar = c => /[A-Za-z0-9_\u00C0-\uFFFF]/.test(c);
+    const TWO = new Set(['<=', '>=', '<>', '!=', '=~', '..', '+=', '::']);
+    let i = 0;
+    while (i < n) {
+      const c = src[i];
+      if (/\s/.test(c)) { i++; continue; }
+      if (c === '/' && src[i + 1] === '/') { while (i < n && src[i] !== '\n') i++; continue; }
+      if (c === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
+      const start = i;
+      if (c === "'" || c === '"') {
+        let v = '';
+        i++;
+        while (i < n && src[i] !== c) {
+          if (src[i] === '\\' && i + 1 < n) {
+            const e = src[i + 1];
+            v += ({ n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' })[e] ?? e;
+            i += 2;
+          } else v += src[i++];
+        }
+        i++;
+        toks.push({ t: 'str', v, raw: src.slice(start, i), pos: start });
+        continue;
+      }
+      if (c === '`') {
+        let v = '';
+        i++;
+        while (i < n) {
+          if (src[i] === '`') { if (src[i + 1] === '`') { v += '`'; i += 2; continue; } break; }
+          v += src[i++];
+        }
+        i++;
+        toks.push({ t: 'id', v, q: true, raw: src.slice(start, i), pos: start });
+        continue;
+      }
+      if (/[0-9]/.test(c)) {
+        while (i < n && /[0-9_]/.test(src[i])) i++;
+        if (src[i] === '.' && /[0-9]/.test(src[i + 1] || '')) { i++; while (i < n && /[0-9]/.test(src[i])) i++; }
+        if (/[eE]/.test(src[i] || '') && /[0-9+-]/.test(src[i + 1] || '')) { i += 2; while (i < n && /[0-9]/.test(src[i])) i++; }
+        const raw = src.slice(start, i);
+        toks.push({ t: 'num', v: Number(raw.replace(/_/g, '')), raw, pos: start });
+        continue;
+      }
+      if (c === '$') {
+        i++;
+        while (i < n && isIdChar(src[i])) i++;
+        toks.push({ t: 'param', v: src.slice(start + 1, i), raw: src.slice(start, i), pos: start });
+        continue;
+      }
+      if (isIdStart(c)) {
+        while (i < n && isIdChar(src[i])) i++;
+        const raw = src.slice(start, i);
+        toks.push({ t: 'id', v: raw, u: raw.toUpperCase(), raw, pos: start });
+        continue;
+      }
+      const two = src.substr(i, 2);
+      if (TWO.has(two)) { toks.push({ t: 'p', v: two, raw: two, pos: i }); i += 2; continue; }
+      toks.push({ t: 'p', v: c, raw: c, pos: i });
+      i++;
+    }
+    return toks;
+  }
+
+  const isKw = (t, kw) => !!t && t.t === 'id' && !t.q && t.u === kw;
+  const isP = (t, v) => !!t && t.t === 'p' && t.v === v;
+
+  const CLAUSE_KW = new Set(['MATCH', 'MERGE', 'CREATE', 'WHERE', 'WITH', 'RETURN', 'UNWIND', 'SET', 'DELETE',
+    'REMOVE', 'CALL', 'ORDER', 'SKIP', 'LIMIT', 'OFFSET', 'YIELD', 'FOREACH', 'LOAD', 'FINISH', 'FILTER', 'LET', 'USE']);
+  // identifiers that may directly precede a pattern's opening parenthesis (anything else followed by "(" is a function call)
+  const PATTERN_PREFIX_KW = new Set(['MATCH', 'MERGE', 'CREATE', 'WHERE', 'AND', 'OR', 'XOR', 'NOT', 'RETURN', 'WITH',
+    'ANY', 'ALL', 'SHORTEST', 'GROUP', 'GROUPS', 'PATH', 'PATHS', 'TRAIL', 'WALK', 'ACYCLIC', 'SIMPLE', 'WHEN', 'THEN',
+    'ELSE', 'DISTINCT', 'OPTIONAL', 'ELEMENTS', 'RELATIONSHIPS', 'REPEATABLE', 'DIFFERENT', 'ON', 'DETACH', 'DELETE',
+    'SHORTESTPATH', 'ALLSHORTESTPATHS', 'EXISTS', 'IN']);
+  const TEMPORAL_FNS = new Set(['DATE', 'DATETIME', 'LOCALDATETIME', 'TIME', 'LOCALTIME', 'DURATION',
+    'DATE.TRUNCATE', 'DATETIME.TRUNCATE']);
+  const CMP_OPS = new Set(['=', '<>', '!=', '<', '>', '<=', '>=', '=~']);
+  const FLIP = { '<': '>', '>': '<', '<=': '>=', '>=': '<=', '=': '=', '<>': '<>' };
+  const NEGATE = { '=': '<>', '<>': '=', '<': '>=', '>': '<=', '<=': '>', '>=': '<', 'IS NULL': 'IS NOT NULL', 'IS NOT NULL': 'IS NULL' };
+
+  // ---------------------------------------------------------------- value helpers
+  const cyStr = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n') + "'";
+  const cyId = s => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s) ? s : '`' + String(s).replace(/`/g, '``') + '`';
+  const cyNum = x => Number.isInteger(x) ? String(x) : String(Math.round(x * 1e6) / 1e6);
+  function jsToCy(v) {
+    if (v === null || v === undefined) return 'null';
+    if (typeof v === 'string') return cyStr(v);
+    if (typeof v === 'number') return cyNum(v);
+    if (typeof v === 'boolean') return String(v);
+    if (Array.isArray(v)) return '[' + v.map(jsToCy).join(', ') + ']';
+    if (typeof v === 'object') return '{' + Object.entries(v).map(([k, x]) => cyId(k) + ': ' + jsToCy(x)).join(', ') + '}';
+    return 'null';
+  }
+  const lit = js => ({ kind: 'lit', js, cy: jsToCy(js) });
+
+  // ---------------------------------------------------------------- analysis
+  function analyze(src) {
+    const toks = tokenize(src);
+    const N = toks.length;
+
+    // matching brackets
+    const matchOf = new Array(N).fill(null);
+    const stack = [];
+    toks.forEach((t, i) => {
+      if (t.t !== 'p') return;
+      if (t.v === '(' || t.v === '[' || t.v === '{') stack.push(i);
+      else if (t.v === ')' || t.v === ']' || t.v === '}') {
+        const o = stack.pop();
+        if (o !== undefined) { matchOf[o] = i; matchOf[i] = o; }
+      }
+    });
+
+    const model = {
+      nodes: [],         // node elements
+      rels: [],          // relationship elements
+      warnings: [],
+      params: new Map(), // param name -> { hints: [{prop}], ctx }
+      joins: [],         // [{a:{el,prop}, b:{el,prop}}]
+    };
+    const scopes = [new Map()];
+    let scope = 0;
+    const scopeAt = new Array(N).fill(0);
+    const clauseAt = new Array(N).fill(null);
+    const negAt = new Array(N).fill(false);
+    const inPattern = new Array(N).fill(false);
+
+    let nextIdx = 0;
+    function newNode(v, phantom, origin) {
+      const el = { kind: 'node', idx: nextIdx++, var: v, alts: [[]], props: new Map(), phantom, origin };
+      model.nodes.push(el);
+      if (v) scopes[scope].set(v, el);
+      return el;
+    }
+    function propEntry(el, p) {
+      if (!el.props.has(p)) el.props.set(p, { cons: [] });
+      return el.props.get(p);
+    }
+    function crossAlts(a, b) {
+      const out = [];
+      for (const x of a) for (const y of b) out.push([...new Set([...x, ...y])]);
+      return dedupeAlts(out).slice(0, 8);
+    }
+    function dedupeAlts(alts) {
+      const seen = new Set();
+      return alts.filter(a => { const k = [...a].sort().join('&'); if (seen.has(k)) return false; seen.add(k); return true; });
+    }
+
+    // ---- value parsing (map entries, comparison operands)
+    function valueFromRange(s, e) {
+      if (e <= s) return null;
+      const t = toks[s];
+      if (e - s === 1) {
+        if (t.t === 'str') return lit(t.v);
+        if (t.t === 'num') return lit(t.v);
+        if (t.t === 'param') return { kind: 'param', name: t.v };
+        if (isKw(t, 'TRUE')) return lit(true);
+        if (isKw(t, 'FALSE')) return lit(false);
+        if (isKw(t, 'NULL')) return { kind: 'lit', js: null, cy: 'null' };
+      }
+      if (e - s === 2 && isP(t, '-') && toks[s + 1].t === 'num') return lit(-toks[s + 1].v);
+      if (isP(t, '[') && matchOf[s] === e - 1) {
+        const items = [];
+        let k = s + 1;
+        while (k < e - 1) {
+          let m = k, d = 0;
+          while (m < e - 1) {
+            const x = toks[m];
+            if (x.t === 'p') { if ('([{'.includes(x.v) && x.v.length === 1) d++; else if (')]}'.includes(x.v) && x.v.length === 1) d--; else if (x.v === ',' && d === 0) break; }
+            m++;
+          }
+          const v = valueFromRange(k, m);
+          if (!v || v.kind !== 'lit') { items.length = 0; break; }
+          items.push(v);
+          k = m + 1;
+        }
+        if (items.length || e - s === 2) return { kind: 'list', items, js: items.map(x => x.js), cy: '[' + items.map(x => x.cy).join(', ') + ']' };
+      }
+      if (e - s === 3 && t.t === 'id' && isP(toks[s + 1], '.') && toks[s + 2].t === 'id') {
+        return { kind: 'prop', v: t.v, p: toks[s + 2].v, at: s };
+      }
+      const last = toks[e - 1];
+      const cy = src.slice(t.pos, last.pos + last.raw.length);
+      let fn = t.t === 'id' ? t.u : '';
+      if (t.t === 'id' && isP(toks[s + 1], '.') && toks[s + 2]?.t === 'id') fn = t.u + '.' + toks[s + 2].u;
+      return { kind: 'expr', cy, temporal: TEMPORAL_FNS.has(fn) && !cy.toUpperCase().startsWith('DURATION') };
+    }
+
+    // end index (exclusive) of a simple operand starting at s
+    function operandEnd(s) {
+      const t = toks[s];
+      if (!t) return s;
+      if (isP(t, '-') && toks[s + 1]?.t === 'num') return s + 2;
+      if (isP(t, '[') || isP(t, '(')) return matchOf[s] != null ? matchOf[s] + 1 : s + 1;
+      if (t.t === 'id') {
+        let k = s + 1;
+        while (isP(toks[k], '.') && toks[k + 1]?.t === 'id') k += 2;
+        if (isP(toks[k], '(') && matchOf[k] != null) return matchOf[k] + 1;
+        return k;
+      }
+      return s + 1;
+    }
+
+    function parseMap(j) {
+      const close = matchOf[j];
+      if (close == null) return null;
+      const entries = [];
+      let k = j + 1;
+      while (k < close) {
+        const kt = toks[k];
+        if (!(kt.t === 'id' || kt.t === 'str') || !isP(toks[k + 1], ':')) return null;
+        let e = k + 2, d = 0;
+        while (e < close) {
+          const x = toks[e];
+          if (x.t === 'p') {
+            if (x.v.length === 1 && '([{'.includes(x.v)) d++;
+            else if (x.v.length === 1 && ')]}'.includes(x.v)) d--;
+            else if (x.v === ',' && d === 0) break;
+          }
+          e++;
+        }
+        entries.push({ key: kt.v, val: valueFromRange(k + 2, e) });
+        k = e < close ? e + 1 : e;
+      }
+      return { entries, end: close + 1 };
+    }
+
+    // ---- label / type expressions → alternatives in disjunctive normal form
+    function parseLabelOr(j) {
+      let r = parseLabelAnd(j);
+      if (!r) return null;
+      let alts = r.alts;
+      j = r.end;
+      while (isP(toks[j], '|')) {
+        j++;
+        if (isP(toks[j], ':')) j++;
+        const r2 = parseLabelAnd(j);
+        if (!r2) return null;
+        alts = alts.concat(r2.alts);
+        j = r2.end;
+      }
+      return { alts: dedupeAlts(alts).slice(0, 8), end: j };
+    }
+    function parseLabelAnd(j) {
+      let r = parseLabelTerm(j);
+      if (!r) return null;
+      let alts = r.alts;
+      j = r.end;
+      while (isP(toks[j], '&') || (isP(toks[j], ':') && (toks[j + 1]?.t === 'id' || isP(toks[j + 1], '!') || isP(toks[j + 1], '(')))) {
+        const r2 = parseLabelTerm(j + 1);
+        if (!r2) return null;
+        alts = crossAlts(alts, r2.alts);
+        j = r2.end;
+      }
+      return { alts, end: j };
+    }
+    function parseLabelTerm(j) {
+      const t = toks[j];
+      if (!t) return null;
+      if (isP(t, '!')) { const r = parseLabelTerm(j + 1); return r ? { alts: [[]], end: r.end } : null; }
+      if (isP(t, '%')) return { alts: [[]], end: j + 1 };
+      if (isP(t, '(')) {
+        const r = parseLabelOr(j + 1);
+        if (!r || !isP(toks[r.end], ')')) return null;
+        return { alts: r.alts, end: r.end + 1 };
+      }
+      if (t.t === 'id' && !isKw(t, 'WHERE')) return { alts: [[t.v]], end: j + 1 };
+      return null;
+    }
+
+    // ---- node pattern: ( var? (:labels)? {props}? (WHERE …)? )
+    function tryParseNode(i) {
+      if (!isP(toks[i], '(')) return null;
+      const close = matchOf[i];
+      if (close == null) return null;
+      const info = { start: i, var: null, alts: [[]], props: [], hasLabel: false, hasProps: false, whereRange: null };
+      let j = i + 1;
+      let t = toks[j];
+      if (t && t.t === 'id' && !isKw(t, 'WHERE') && !(isKw(t, 'IS') && toks[j + 1]?.t === 'id')) {
+        const nx = toks[j + 1];
+        if (nx && (isP(nx, ':') || isP(nx, ')') || isP(nx, '{') || isKw(nx, 'WHERE') || isKw(nx, 'IS') || nx.t === 'param')) {
+          info.var = t.v;
+          j++;
+        } else return null;
+      }
+      t = toks[j];
+      if (isP(t, ':') || isKw(t, 'IS')) {
+        const r = parseLabelOr(j + 1);
+        if (!r) return null;
+        info.alts = r.alts;
+        info.hasLabel = true;
+        j = r.end;
+      }
+      t = toks[j];
+      if (isP(t, '{')) {
+        const r = parseMap(j);
+        if (!r) return null;
+        info.props = r.entries;
+        info.hasProps = r.entries.length > 0;
+        j = r.end;
+      } else if (t && t.t === 'param') j++;
+      if (isKw(toks[j], 'WHERE')) { info.whereRange = [j + 1, close]; j = close; }
+      if (j !== close) return null;
+      info.end = close + 1;
+      return info;
+    }
+
+    // ---- relationship pattern: <-[…]- / -[…]-> / -[…]- / -- / --> / <-- (+ quantifier)
+    function tryParseRel(j) {
+      let k = j, left = false, right = false;
+      if (isP(toks[k], '<')) { left = true; k++; }
+      if (!isP(toks[k], '-')) return null;
+      k++;
+      const info = { start: j, var: null, alts: [[]], props: [], min: 1, max: 1, varLen: false, hasType: false };
+      if (isP(toks[k], '[')) {
+        const close = matchOf[k];
+        if (close == null) return null;
+        let m = k + 1;
+        const t = toks[m];
+        if (t && t.t === 'id' && !isKw(t, 'WHERE') && !(isKw(t, 'IS') && toks[m + 1]?.t === 'id')) {
+          const nx = toks[m + 1];
+          if (m + 1 === close || isP(nx, ':') || isP(nx, '*') || isP(nx, '{') || isKw(nx, 'WHERE') || isKw(nx, 'IS') || nx?.t === 'param') {
+            info.var = t.v;
+            m++;
+          } else return null;
+        }
+        if (isP(toks[m], ':') || isKw(toks[m], 'IS')) {
+          const r = parseLabelOr(m + 1);
+          if (!r) return null;
+          info.alts = r.alts;
+          info.hasType = true;
+          m = r.end;
+        }
+        if (isP(toks[m], '*')) {
+          m++;
+          info.varLen = true;
+          let min = 1, max = Infinity;
+          if (toks[m]?.t === 'num') {
+            min = toks[m].v;
+            m++;
+            if (isP(toks[m], '..')) { m++; if (toks[m]?.t === 'num') { max = toks[m].v; m++; } } else max = min;
+          } else if (isP(toks[m], '..')) {
+            m++;
+            if (toks[m]?.t === 'num') { max = toks[m].v; m++; }
+          }
+          info.min = min;
+          info.max = max;
+        }
+        if (isP(toks[m], '{')) {
+          const r = parseMap(m);
+          if (!r) return null;
+          info.props = r.entries;
+          m = r.end;
+        } else if (toks[m]?.t === 'param') m++;
+        if (isKw(toks[m], 'WHERE')) { info.whereRange = [m + 1, close]; m = close; }
+        if (m !== close) return null;
+        k = close + 1;
+      }
+      if (!isP(toks[k], '-')) return null;
+      k++;
+      if (isP(toks[k], '>')) { right = true; k++; }
+      // quantified relationship: -[:R]->+  -[:R]->*  -[:R]->{m,n}
+      if (isP(toks[k], '+')) { info.varLen = true; info.min = 1; info.max = Infinity; k++; }
+      else if (isP(toks[k], '*') && isP(toks[k + 1], '(')) { info.varLen = true; info.min = 0; info.max = Infinity; k++; }
+      else if (isP(toks[k], '{') && (toks[k + 1]?.t === 'num' || isP(toks[k + 1], ','))) {
+        const close = matchOf[k];
+        let m = k + 1, min = 0, max = Infinity;
+        if (toks[m]?.t === 'num') { min = toks[m].v; m++; }
+        if (isP(toks[m], ',')) { m++; if (toks[m]?.t === 'num') { max = toks[m].v; m++; } } else max = min;
+        if (m !== close) return null;
+        info.varLen = true;
+        info.min = min;
+        info.max = max;
+        k = close + 1;
+      }
+      info.dir = left && !right ? 'in' : (right && !left ? 'out' : 'none');
+      info.end = k;
+      return info;
+    }
+
+    function lookupVar(name, at) {
+      return scopes[at == null ? scope : scopeAt[at]].get(name);
+    }
+
+    function regNode(info, phantom, origin) {
+      let el = info.var ? lookupVar(info.var) : null;
+      if (el && el.kind !== 'node') el = null;
+      if (!el) el = newNode(info.var, phantom, origin);
+      if (phantom) return el;
+      el.phantom = false;
+      if (origin !== 'create') el.origin = 'match';
+      if (info.hasLabel) el.alts = crossAlts(el.alts, info.alts);
+      for (const { key, val } of info.props) {
+        propEntry(el, key).cons.push({ op: '=', val });
+        if (val?.kind === 'param') noteParam(val.name, key);
+      }
+      return el;
+    }
+
+    function regRel(info, a, b, phantom, origin) {
+      if (info.var) {
+        const existing = lookupVar(info.var);
+        if (existing && existing.kind === 'rel') return existing;
+      }
+      const [from, to] = info.dir === 'in' ? [b, a] : [a, b];
+      const el = {
+        kind: 'rel', idx: nextIdx++, var: info.var, alts: info.alts, hasType: info.hasType,
+        from, to, dir: info.dir, varLen: info.varLen, min: info.min, max: info.max, props: new Map(), phantom, origin,
+      };
+      model.rels.push(el);
+      if (info.var) scopes[scope].set(info.var, el);
+      if (!phantom) {
+        for (const { key, val } of info.props) {
+          propEntry(el, key).cons.push({ op: '=', val });
+          if (val?.kind === 'param') noteParam(val.name, key);
+        }
+      }
+      return el;
+    }
+
+    function noteParam(name, prop) {
+      if (!model.params.has(name)) model.params.set(name, { hints: [] });
+      if (prop) model.params.get(name).hints.push(prop);
+    }
+
+    function negatedAt(i) {
+      if (isKw(toks[i - 1], 'NOT')) return true;
+      if (isP(toks[i - 1], '(') && isKw(toks[i - 2], 'EXISTS') && isKw(toks[i - 3], 'NOT')) return true;
+      return false;
+    }
+
+    // ---------------------------------------------------------------- pass 1: patterns
+    let clause = null;
+    let neg = false;
+    let lastNode = null;
+    const braceStack = [];
+
+    function mark(from, to) {
+      for (let k = from; k < to && k < N; k++) { clauseAt[k] = clause; scopeAt[k] = scope; negAt[k] = neg; }
+    }
+
+    // juxtaposed nodes around a parenthesised path pattern denote the same node: (a)((x)-->(y)){1,3}(b) → a≡x, y≡b
+    function mergeNodes(keep, drop) {
+      if (keep === drop || keep.kind !== 'node' || drop.kind !== 'node') return keep;
+      keep.alts = crossAlts(keep.alts, drop.alts);
+      for (const [p, e] of drop.props) propEntry(keep, p).cons.push(...e.cons);
+      keep.phantom = keep.phantom && drop.phantom;
+      if (drop.origin === 'match') keep.origin = 'match';
+      if (!keep.var) keep.var = drop.var;
+      for (const r of model.rels) { if (r.from === drop) r.from = keep; if (r.to === drop) r.to = keep; }
+      for (const s of scopes) for (const [k, v] of s) if (v === drop) s.set(k, keep);
+      model.nodes.splice(model.nodes.indexOf(drop), 1);
+      return keep;
+    }
+    function groupEndsAt(k) {
+      if (isP(toks[k], '}') && matchOf[k] != null) k = matchOf[k] - 1;
+      else if (isP(toks[k], '+') || isP(toks[k], '*')) k--;
+      return isP(toks[k], ')') && matchOf[k] != null && isP(toks[matchOf[k] + 1], '(');
+    }
+    let pendingJoin = null;
+
+    function walkChain(left, j, phantom, origin) {
+      for (;;) {
+        const r = tryParseRel(j);
+        if (!r) break;
+        let k = r.end;
+        if (isP(toks[k], '(') && isP(toks[k + 1], '(')) k++; // entering a parenthesised path pattern
+        const rn = tryParseNode(k);
+        if (!rn) break;
+        const right = regNode(rn, phantom, origin);
+        regRel(r, left, right, phantom, origin);
+        mark(j, rn.end);
+        for (let x = j; x < rn.end; x++) inPattern[x] = true;
+        left = right;
+        j = rn.end;
+      }
+      lastNode = left;
+      if (isP(toks[j], '(') && isP(toks[j + 1], '(')) pendingJoin = { node: left, at: j + 1 };
+      return j;
+    }
+
+    let i = 0;
+    while (i < N) {
+      const t = toks[i];
+      mark(i, i + 1);
+
+      if (t.t === 'id' && !t.q && !isP(toks[i - 1], '.') && !isP(toks[i - 1], ':') && !isP(toks[i + 1], ':')) {
+        if (t.u === 'UNION' || t.u === 'NEXT') {
+          scopes.push(new Map());
+          scope = scopes.length - 1;
+          clause = null;
+          lastNode = null;
+        } else if (CLAUSE_KW.has(t.u)) {
+          if (!(t.u === 'CREATE' && isKw(toks[i - 1], 'ON'))) clause = t.u;
+          else clause = 'SET';
+          if (t.u === 'MATCH' && isKw(toks[i - 1], 'ON')) clause = 'SET';
+          lastNode = null;
+        }
+      }
+
+      if (isP(t, ',') && !braceStack[braceStack.length - 1]?.quant) lastNode = null;
+
+      if (isP(t, '{')) {
+        const p = toks[i - 1];
+        let subq = p && p.t === 'id' && !p.q && ['EXISTS', 'COUNT', 'COLLECT', 'CALL'].includes(p.u);
+        if (!subq && isP(p, ')') && matchOf[i - 1] != null && isKw(toks[matchOf[i - 1] - 1], 'CALL')) subq = 'CALL';
+        braceStack.push({ clause, neg, quant: !subq && isP(p, ')') });
+        if (subq) {
+          const isCall = subq === 'CALL' || p.u === 'CALL';
+          if (!isCall && isKw(toks[i - 2], 'NOT')) neg = true;
+          clause = isCall ? null : 'SUBQ';
+        }
+        i++;
+        continue;
+      }
+      if (isP(t, '}')) {
+        const s = braceStack.pop();
+        if (s) { clause = s.clause; neg = s.neg; }
+        i++;
+        continue;
+      }
+
+      if (isP(t, '(')) {
+        const prev = toks[i - 1];
+        const isCall = prev && prev.t === 'id' && !prev.q && !PATTERN_PREFIX_KW.has(prev.u) && !CLAUSE_KW.has(prev.u);
+        if (isCall) { i++; continue; }
+        const nodeInfo = tryParseNode(i);
+        if (!nodeInfo) { i++; continue; }
+        const chainRel = tryParseRel(nodeInfo.end);
+        const chainFollows = !!chainRel && (!!tryParseNode(chainRel.end) || (isP(toks[chainRel.end], '(') && !!tryParseNode(chainRel.end + 1)));
+        const patternClause = ['MATCH', 'MERGE', 'CREATE', 'SUBQ'].includes(clause);
+        if (!(chainFollows || nodeInfo.hasLabel || nodeInfo.hasProps || patternClause)) { i++; continue; }
+        const phantom = neg || negatedAt(i) || (isP(prev, '(') && negatedAt(i - 1));
+        const origin = clause === 'CREATE' ? 'create' : 'match';
+        let left = regNode(nodeInfo, phantom, origin);
+        if (pendingJoin && pendingJoin.at === i) left = mergeNodes(pendingJoin.node, left);
+        else if (lastNode && groupEndsAt(i - 1)) left = mergeNodes(lastNode, left);
+        pendingJoin = null;
+        mark(i, nodeInfo.end);
+        for (let x = i; x < nodeInfo.end; x++) inPattern[x] = true;
+        i = walkChain(left, nodeInfo.end, phantom, origin);
+        continue;
+      }
+
+      // relationship continuing after a parenthesised / quantified path pattern: ((a)-->(b)){1,3}-[:R]->(c)
+      if ((isP(t, '-') || isP(t, '<')) && lastNode && toks[i - 1] && (isP(toks[i - 1], ')') || isP(toks[i - 1], '}') || isP(toks[i - 1], '+') || isP(toks[i - 1], '*'))) {
+        const r = tryParseRel(i);
+        if (r) {
+          let k = r.end;
+          if (isP(toks[k], '(') && isP(toks[k + 1], '(')) k++;
+          const rn = tryParseNode(k);
+          if (rn) {
+            const phantom = lastNode.phantom;
+            const origin = clause === 'CREATE' ? 'create' : 'match';
+            const right = regNode(rn, phantom, origin);
+            regRel(r, lastNode, right, phantom, origin);
+            mark(i, rn.end);
+            for (let x = i; x < rn.end; x++) inPattern[x] = true;
+            i = walkChain(right, rn.end, phantom, origin);
+            continue;
+          }
+        }
+      }
+      i++;
+    }
+
+    // ---------------------------------------------------------------- pass 2: predicates & property accesses
+    function elAt(name, k) {
+      return scopes[scopeAt[k]]?.get(name) || null;
+    }
+
+    function parseOp(k) {
+      const t = toks[k];
+      if (!t) return null;
+      if (t.t === 'p' && CMP_OPS.has(t.v)) return { op: t.v === '!=' ? '<>' : t.v, end: k + 1 };
+      if (isKw(t, 'STARTS') && isKw(toks[k + 1], 'WITH')) return { op: 'STARTS WITH', end: k + 2 };
+      if (isKw(t, 'ENDS') && isKw(toks[k + 1], 'WITH')) return { op: 'ENDS WITH', end: k + 2 };
+      if (isKw(t, 'CONTAINS')) return { op: 'CONTAINS', end: k + 1 };
+      if (isKw(t, 'IN')) return { op: 'IN', end: k + 1 };
+      if (isKw(t, 'IS') && isKw(toks[k + 1], 'NOT') && isKw(toks[k + 2], 'NULL')) return { op: 'IS NOT NULL', end: k + 3, unary: true };
+      if (isKw(t, 'IS') && isKw(toks[k + 1], 'NULL')) return { op: 'IS NULL', end: k + 2, unary: true };
+      return null;
+    }
+
+    for (let k = 0; k < N; k++) {
+      const t = toks[k];
+      if (t.t === 'param') {
+        const prevT = toks[k - 1];
+        if (!model.params.has(t.v)) model.params.set(t.v, { hints: [] });
+        const pi = model.params.get(t.v);
+        if (isKw(prevT, 'LIMIT')) pi.ctx = 'limit';
+        else if (isKw(prevT, 'SKIP') || isKw(prevT, 'OFFSET')) pi.ctx = 'skip';
+        else if (isKw(prevT, 'UNWIND')) pi.ctx = 'list';
+        else if (isKw(prevT, 'IN')) pi.ctx = pi.ctx || 'in';
+        continue;
+      }
+      if (t.t !== 'id' || isP(toks[k - 1], '.')) continue;
+      const el = elAt(t.v, k);
+      if (!el) continue;
+
+      // label predicate outside of a pattern: WHERE n:Label / n IS Label
+      if (!inPattern[k] && (isP(toks[k + 1], ':') || (isKw(toks[k + 1], 'IS') && toks[k + 2]?.t === 'id' && !isKw(toks[k + 2], 'NOT') && !isKw(toks[k + 2], 'NULL')))
+          && el.kind === 'node' && !negAt[k]) {
+        const prevT = toks[k - 1];
+        if (isKw(prevT, 'WHERE') || isKw(prevT, 'AND') || isP(prevT, '(') || isKw(prevT, 'WHEN')) {
+          const r = parseLabelOr(k + 2);
+          if (r && !el.phantom) el.alts = crossAlts(el.alts, r.alts);
+        }
+        continue;
+      }
+
+      // map projection: n { .name, .age }
+      if (!inPattern[k] && isP(toks[k + 1], '{') && matchOf[k + 1] != null) {
+        const close = matchOf[k + 1];
+        for (let m = k + 2; m < close; m++) {
+          if (isP(toks[m], '.') && toks[m + 1]?.t === 'id' && (isP(toks[m - 1], ',') || m === k + 2)) propEntry(el, toks[m + 1].v);
+        }
+        continue;
+      }
+
+      if (!isP(toks[k + 1], '.') || toks[k + 2]?.t !== 'id') continue;
+      const prop = toks[k + 2].v;
+      const after = k + 3;
+      const cl = clauseAt[k];
+      if (cl === 'REMOVE') continue;
+      if (cl === 'SET' && (isP(toks[after], '=') || isP(toks[after], '+='))) continue;
+      if (el.origin === 'create') continue;
+      const entry = propEntry(el, prop);
+      if (negAt[k] || el.phantom) continue;
+
+      const negated = isKw(toks[k - 1], 'NOT');
+      let op = parseOp(after);
+      if (op) {
+        let opName = op.op;
+        if (negated) { opName = NEGATE[opName]; if (!opName) continue; }
+        if (op.unary) { entry.cons.push({ op: opName }); continue; }
+        const vEnd = operandEnd(op.end);
+        const val = valueFromRange(op.end, vEnd);
+        if (!val) continue;
+        if (val.kind === 'prop') {
+          const other = elAt(val.v, val.at);
+          if (other && opName === '=') model.joins.push({ a: { el, prop }, b: { el: other, prop: val.p } });
+          if (other) propEntry(other, val.p);
+          continue;
+        }
+        if (val.kind === 'param') noteParam(val.name, prop);
+        entry.cons.push({ op: opName, val });
+        continue;
+      }
+      // reversed comparison: 30 < n.age, 'x' IN n.tags
+      const opT = toks[k - 1];
+      if (opT && ((opT.t === 'p' && CMP_OPS.has(opT.v) && opT.v !== '=~') || isKw(opT, 'IN'))) {
+        const lt = toks[k - 2];
+        if (lt && (lt.t === 'str' || lt.t === 'num' || lt.t === 'param' || isKw(lt, 'TRUE') || isKw(lt, 'FALSE'))) {
+          const val = valueFromRange(k - 2, k - 1);
+          if (val.kind === 'param') noteParam(val.name, prop);
+          if (isKw(opT, 'IN')) entry.cons.push({ op: 'HAS', val });
+          else entry.cons.push({ op: FLIP[opT.v === '!=' ? '<>' : opT.v], val });
+        }
+      }
+    }
+
+    // warnings
+    if (!model.nodes.some(n => !n.phantom && n.origin !== 'create')) model.warnings.push('No MATCH / MERGE graph pattern found in the query.');
+    for (const r of model.rels) {
+      if (!r.phantom && r.origin !== 'create' && !r.hasType) model.warnings.push(`Relationship ${r.var ? '“' + r.var + '” ' : ''}has no type — using RELATED_TO.`);
+    }
+    model.tokens = toks;
+    return model;
+  }
+
+  // ---------------------------------------------------------------- value generation
+  const FIRST = ['Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank', 'Grace', 'Heidi', 'Ivan', 'Judy', 'Mallory', 'Niaj', 'Olivia', 'Peggy', 'Rupert', 'Sybil', 'Trent', 'Victor', 'Wendy', 'Xavier'];
+  const LAST = ['Smith', 'Jones', 'Garcia', 'Chen', 'Müller', 'Dubois', 'Rossi', 'Kim', 'Silva', 'Novak', 'Okafor', 'Larsen'];
+  const CITIES = ['London', 'Paris', 'Berlin', 'Malmö', 'Madrid', 'Rome', 'Lisbon', 'Oslo', 'Dublin', 'Vienna', 'Prague', 'Athens'];
+  const COUNTRIES = ['UK', 'France', 'Germany', 'Sweden', 'Spain', 'Italy', 'Portugal', 'Norway', 'Ireland', 'Austria'];
+  const COMPANIES = ['Acme Corp', 'Globex', 'Initech', 'Umbrella', 'Hooli', 'Stark Industries', 'Wayne Enterprises', 'Soylent', 'Vandelay Industries', 'Cyberdyne'];
+  const MOVIES = ['The Matrix', 'Top Gun', 'Cloud Atlas', 'Apollo 13', 'Speed', 'Unforgiven', 'Twister', 'Hoffa', 'Sleepless in Seattle', 'Cast Away'];
+  const PRODUCTS = ['Widget', 'Gadget', 'Gizmo', 'Doohickey', 'Sprocket', 'Thingamajig', 'Contraption', 'Whatsit'];
+  const STATUSES = ['active', 'pending', 'closed', 'suspended'];
+  const WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel', 'india', 'juliet', 'kilo', 'lima'];
+
+  const pick = (arr, s) => arr[((s % arr.length) + arr.length) % arr.length];
+  const pad = (x, w) => String(x).padStart(w, '0');
+
+  function labelsFor(el, c) {
+    if (el.kind === 'rel') return [relTypeFor(el, c)];
+    return el.alts[c % el.alts.length] || [];
+  }
+  function relTypeFor(rel, c) {
+    const alt = rel.alts[c % rel.alts.length] || [];
+    return alt[0] || 'RELATED_TO';
+  }
+
+  function gen(el, prop, c, opts = {}) {
+    const s = el.idx * 3 + c;
+    const p = prop.toLowerCase();
+    const labels = labelsFor(el, c);
+    const L = labels.join(' ').toLowerCase();
+    const mainLabel = labels[0] || (el.kind === 'rel' ? 'Rel' : 'Node');
+    const has = re => re.test(L);
+    const person = has(/person|people|user|customer|employee|actor|director|author|member|patient|student|client|owner|holder|writer|reviewer|player|agent|contact|individual|officer/);
+    let v;
+    const date = (y, m, d) => `${y}-${pad(m, 2)}-${pad(d, 2)}`;
+    if (['name', 'fullname', 'full_name', 'displayname', 'display_name'].includes(p)) {
+      if (person) v = `${pick(FIRST, s)} ${pick(LAST, s * 7 + 3)}`;
+      else if (has(/city|town|location|place|region/)) v = pick(CITIES, s);
+      else if (has(/country|nation/)) v = pick(COUNTRIES, s);
+      else if (has(/company|organi[sz]ation|org\b|business|merchant|bank|supplier|vendor|firm|brand|employer/)) v = pick(COMPANIES, s);
+      else if (has(/movie|film/)) v = pick(MOVIES, s);
+      else if (has(/product|item|sku/)) v = `${pick(PRODUCTS, s)} ${s + 1}`;
+      else if (has(/genre|category|tag|topic|skill|keyword/)) v = pick(WORDS, s);
+      else v = `${mainLabel} ${s + 1}`;
+    }
+    else if (['firstname', 'first_name', 'givenname', 'given_name'].includes(p)) v = pick(FIRST, s);
+    else if (['lastname', 'last_name', 'surname', 'familyname', 'family_name'].includes(p)) v = pick(LAST, s * 7 + 3);
+    else if (['username', 'login', 'handle', 'screenname', 'screen_name', 'nickname'].includes(p)) v = pick(FIRST, s).toLowerCase() + (s + 1);
+    else if (p === 'title') v = has(/movie|film/) ? pick(MOVIES, s) : `${mainLabel} title ${s + 1}`;
+    else if (p.includes('email')) v = `${pick(FIRST, s).toLowerCase()}.${s + 1}@example.com`;
+    else if (p.includes('phone') || p === 'mobile') v = `+44 20 7946 ${pad(100 + s, 4)}`;
+    else if (p === 'city' || p === 'town') v = pick(CITIES, s);
+    else if (p === 'country' || p === 'countrycode' || p === 'country_code') v = pick(COUNTRIES, s);
+    else if (p.includes('address') || p === 'street') v = `${10 + s} High Street`;
+    else if (p.includes('zip') || p.includes('postcode') || p.includes('postal')) v = `${10000 + s * 137}`;
+    else if (p.includes('url') || p === 'website' || p === 'link' || p === 'homepage') v = `https://example.com/${mainLabel.toLowerCase()}/${s + 1}`;
+    else if (p.includes('uuid') || p.includes('guid')) v = `00000000-0000-4000-8000-${pad(s + 1, 12)}`;
+    else if (p === 'age') v = 21 + (s * 7) % 50;
+    else if (['year', 'born', 'released', 'founded', 'birthyear', 'birth_year'].includes(p)) v = 1960 + (s * 7) % 60;
+    else if (p.includes('timestamp') || p === 'ts' || p.endsWith('epoch') || p.endsWith('millis') || p.endsWith('_ms')) v = 1704067200000 + s * 86400000;
+    else if (p === 'dob' || p.includes('birthday') || p.includes('birthdate') || /date$/.test(p) || p === 'date' || p === 'day') {
+      const d = date(2024, 1 + (s % 12), 1 + (s * 3) % 28);
+      if (opts.json) v = d; else return { cy: `date('${d}')`, temporal: true };
+    }
+    else if (/(^|_)?(at|time|datetime|on)$/.test(p) && /(created|updated|modified|deleted|occurred|start|end|last|sent|posted|logged|time|seen|login|published|closed|opened)/.test(p) || p === 'datetime' || p === 'time') {
+      const d = `${date(2024, 1 + (s % 12), 1 + (s * 3) % 28)}T${pad(8 + s % 10, 2)}:00:00Z`;
+      if (opts.json) v = d; else return { cy: `datetime('${d}')`, temporal: true };
+    }
+    else if (/(price|amount|total|cost|balance|salary|revenue|fee|spend|income|budget|value)/.test(p)) v = Math.round((25 + s * 137.35) % 5000 * 100) / 100 + 0.01;
+    else if (/(score|rating|weight|probability|confidence|similarity|ratio|percent|rate)/.test(p)) v = Math.round((1 + (s * 0.73) % 4) * 100) / 100;
+    else if (/(count|quantity|qty|rank|level|number|num|size|stock|views|likes|duration|length|population|position|order|seq|index|priority|hops|depth|capacity)/.test(p)) v = (s + 1) * 3;
+    else if (p === 'id' || /(^|_)id$/.test(p) || /[a-z]Id$/.test(prop) || p.endsWith('number') || p === 'key' || p === 'code' || p === 'sku') v = p === 'code' || p === 'sku' ? `${mainLabel.slice(0, 3).toUpperCase()}-${pad(s + 1, 4)}` : 1000 + s + 1;
+    else if (/^(is|has|can|should)[A-Z_]/.test(prop) || ['active', 'enabled', 'verified', 'deleted', 'visible', 'flag', 'flagged', 'blocked', 'archived', 'valid', 'approved', 'public', 'private', 'fraud', 'closed', 'open'].includes(p)) v = c % 2 === 0;
+    else if (p === 'lat' || p === 'latitude') v = Math.round((51.5 + s * 0.013) * 1e5) / 1e5;
+    else if (p === 'lon' || p === 'lng' || p === 'long' || p === 'longitude') v = Math.round((-0.12 + s * 0.017) * 1e5) / 1e5;
+    else if (['location', 'point', 'coordinates', 'coords', 'position_point', 'geo'].includes(p)) {
+      if (opts.json) v = `${51.5 + s * 0.01},${-0.12 + s * 0.01}`;
+      else return { cy: `point({latitude: ${cyNum(51.5 + s * 0.013)}, longitude: ${cyNum(-0.12 + s * 0.017)}})` };
+    }
+    else if (['tags', 'roles', 'categories', 'keywords', 'aliases', 'labels', 'skills', 'genres', 'topics', 'interests'].includes(p)) v = [pick(WORDS, s), pick(WORDS, s + 5)];
+    else if (/(description|text|body|content|summary|comment|bio|tagline|message|note|review|abstract)/.test(p)) v = `Lorem ipsum ${pick(WORDS, s)} ${s + 1}`;
+    else if (['status', 'state', 'type', 'kind', 'category', 'tier', 'segment', 'stage', 'channel', 'risk', 'severity'].includes(p)) v = p === 'status' || p === 'state' ? pick(STATUSES, s) : pick(WORDS, s);
+    else if (p === 'gender' || p === 'sex') v = c % 2 ? 'F' : 'M';
+    else if (p === 'currency') v = pick(['EUR', 'USD', 'GBP', 'SEK'], s);
+    else if (p === 'language' || p === 'lang' || p === 'locale') v = pick(['en', 'fr', 'de', 'sv', 'es'], s);
+    else if (p === 'color' || p === 'colour') v = pick(['red', 'green', 'blue', 'amber', 'violet'], s);
+    else if (p === 'ip' || p.includes('ipaddress') || p.includes('ip_address')) v = `10.0.${s % 255}.${(s * 7) % 255}`;
+    else if (p === 'embedding' || p === 'vector') v = [0.1 * (1 + s % 9), 0.2, 0.3];
+    else v = opts.numeric ? (s + 1) * 10 : `${prop}_${s + 1}`;
+
+    if (opts.numeric && typeof v !== 'number') v = (s + 1) * 10;
+    return lit(v);
+  }
+
+  // try to build a string that a (simple) regex fully matches
+  function sampleForRegex(re, c) {
+    let body = re.replace(/^\(\?[a-z]+\)/, '');
+    const test = s => { try { return new RegExp('^(?:' + body + ')$').test(s); } catch { return false; } };
+    let s = body.replace(/^\^/, '').replace(/\$$/, '')
+      .replace(/\.\*|\.\+/g, String.fromCharCode(97 + (c % 26)))
+      .replace(/\\d[+*]?/g, '7').replace(/\\w[+*]?/g, 'w').replace(/\\s[+*]?/g, ' ')
+      .replace(/\[([^\]^])[^\]]*\][+*?]?/g, '$1')
+      .replace(/\(\?:/g, '(').replace(/\(([^|()]*)\|[^()]*\)/g, '$1').replace(/[()]/g, '')
+      .replace(/([^\\])[?]/g, '$1').replace(/\\(.)/g, '$1');
+    if (test(s)) return s;
+    return null;
+  }
+
+  function resolveValues(el, prop, cons, copies, params) {
+    const range = [...Array(copies).keys()];
+    const fill = v => range.map(() => v);
+    const paramVal = (name, mk) => {
+      if (!(name in params)) params[name] = mk();
+      return params[name];
+    };
+
+    const eq = [...cons].reverse().find(c => c.op === '=' && c.val);
+    if (eq) {
+      const v = eq.val;
+      if (v.kind === 'param') {
+        if (name_in(params, v.name)) return fill(lit(params[v.name]));
+        const g = gen(el, prop, 0, { json: true });
+        params[v.name] = g.js;
+        return fill(g);
+      }
+      if (v.kind === 'expr') return fill({ cy: v.cy, temporal: v.temporal });
+      return fill({ cy: v.cy, js: v.js });
+    }
+    if (cons.some(c => c.op === 'IS NULL')) return fill(null);
+
+    const inc = [...cons].reverse().find(c => c.op === 'IN' && c.val);
+    if (inc) {
+      const v = inc.val;
+      if (v.kind === 'list' && v.items.length) return range.map(c => v.items[c % v.items.length]);
+      if (v.kind === 'param') {
+        if (Array.isArray(params[v.name]) && params[v.name].length) return range.map(c => lit(params[v.name][c % params[v.name].length]));
+        const vals = range.map(c => gen(el, prop, c, { json: true }));
+        params[v.name] = vals.map(x => x.js);
+        return vals;
+      }
+    }
+
+    const hasCons = cons.filter(c => c.op === 'HAS' && c.val);
+    if (hasCons.length) {
+      const items = hasCons.map(h => h.val.kind === 'param'
+        ? paramVal(h.val.name, () => gen(el, prop + 'Item', 0, { json: true }).js)
+        : h.val.js);
+      return fill(lit([...items, 'other']));
+    }
+
+    const isRange = op => ['<', '>', '<=', '>='].includes(op);
+    const anyParam = cons.some(c => c.val?.kind === 'param');
+    const numeric = cons.some(c => isRange(c.op) && c.val && (c.val.kind === 'param' || typeof c.val.js === 'number'));
+    let vals = range.map(c => gen(el, prop, c, { json: anyParam, numeric }));
+
+    // numeric literal bounds
+    const lows = cons.filter(c => (c.op === '>' || c.op === '>=') && c.val?.kind === 'lit' && typeof c.val.js === 'number');
+    const highs = cons.filter(c => (c.op === '<' || c.op === '<=') && c.val?.kind === 'lit' && typeof c.val.js === 'number');
+    if (lows.length || highs.length) {
+      let lo = -Infinity, loS = false, hi = Infinity, hiS = false;
+      for (const c of lows) if (c.val.js > lo || (c.val.js === lo && c.op === '>')) { lo = c.val.js; loS = c.op === '>'; }
+      for (const c of highs) if (c.val.js < hi || (c.val.js === hi && c.op === '<')) { hi = c.val.js; hiS = c.op === '<'; }
+      const isInt = [...lows, ...highs].every(c => Number.isInteger(c.val.js));
+      const step = isInt ? 1 : 0.5;
+      const ok = x => typeof x === 'number' && (x > lo || (!loS && x === lo)) && (x < hi || (!hiS && x === hi));
+      vals = vals.map((v, c) => {
+        if (ok(v.js)) return v;
+        let x;
+        if (lo > -Infinity && hi < Infinity) {
+          x = lo + (hi - lo) * (c + 1) / (copies + 1);
+          if (isInt) x = Math.round(x);
+          if (!ok(x)) x = lo + (hi - lo) / 2;
+        } else if (lo > -Infinity) x = lo + step * (c + 1);
+        else x = hi - step * (c + 1);
+        return lit(x);
+      });
+    }
+
+    // temporal / expression bounds
+    const exprLow = cons.find(c => (c.op === '>' || c.op === '>=') && c.val?.kind === 'expr');
+    const exprHigh = cons.find(c => (c.op === '<' || c.op === '<=') && c.val?.kind === 'expr');
+    if (exprLow || exprHigh) {
+      const b = exprLow || exprHigh;
+      const sign = exprLow ? '+' : '-';
+      vals = range.map(c => b.val.temporal
+        ? { cy: `${b.val.cy} ${sign} duration({days: ${c + 1}})`, temporal: true }
+        : { cy: `(${b.val.cy}) ${sign} ${c + 1}` });
+    }
+
+    // string literal bounds
+    const strLow = cons.find(c => (c.op === '>' || c.op === '>=') && c.val?.kind === 'lit' && typeof c.val.js === 'string');
+    const strHigh = cons.find(c => (c.op === '<' || c.op === '<=') && c.val?.kind === 'lit' && typeof c.val.js === 'string');
+    if (strLow) vals = range.map(c => lit(`${strLow.val.js}_${c + 1}`));
+    else if (strHigh) {
+      const s = strHigh.val.js;
+      const last = s.charCodeAt(s.length - 1);
+      vals = range.map(c => lit(s.length && last > 48 ? s.slice(0, -1) + String.fromCharCode(last - 1) + 'z' + (c + 1) : ''));
+    }
+
+    // string operators
+    let pre = '', suf = '', mid = '';
+    for (const c of cons) {
+      if (!c.val || !['STARTS WITH', 'ENDS WITH', 'CONTAINS'].includes(c.op)) continue;
+      let s;
+      if (c.val.kind === 'lit' && typeof c.val.js === 'string') s = c.val.js;
+      else if (c.val.kind === 'param') s = paramVal(c.val.name, () => ({ 'STARTS WITH': 'Pre', 'ENDS WITH': 'suf', 'CONTAINS': 'mid' })[c.op]);
+      else continue;
+      if (c.op === 'STARTS WITH') pre = s;
+      else if (c.op === 'ENDS WITH') suf = s;
+      else mid += s;
+    }
+    if (pre || suf || mid) {
+      vals = vals.map((v, c) => {
+        const core = typeof v.js === 'string' ? v.js : `${prop}_${c + 1}`;
+        let str = core;
+        if (mid && !str.includes(mid)) str = str + ' ' + mid;
+        if (pre && !str.startsWith(pre)) str = pre + str;
+        if (suf && !str.endsWith(suf)) str = str + suf;
+        return lit(str);
+      });
+    }
+
+    // regular expressions
+    for (const c of cons) {
+      if (c.op !== '=~' || !c.val) continue;
+      if (c.val.kind === 'param') { paramVal(c.val.name, () => '.*'); continue; }
+      if (c.val.kind === 'lit' && typeof c.val.js === 'string') {
+        vals = vals.map((v, i) => { const s = sampleForRegex(c.val.js, i); return s != null ? lit(s) : v; });
+      }
+    }
+
+    // parameter bounds, derived from the values chosen above
+    for (const c of cons) {
+      if (!c.val || c.val.kind !== 'param' || !isRange(c.op) || c.val.name in params) continue;
+      const js = vals.map(v => v && v.js).filter(x => x !== undefined && x !== null);
+      if (!js.length) continue;
+      if (js.every(x => typeof x === 'number')) {
+        const mn = Math.min(...js), mx = Math.max(...js);
+        params[c.val.name] = c.op === '>' ? mn - 1 : c.op === '>=' ? mn : c.op === '<' ? mx + 1 : mx;
+      } else {
+        const ss = js.map(String).sort();
+        params[c.val.name] = (c.op === '>' || c.op === '>=') ? '' : ss[ss.length - 1] + 'z';
+      }
+    }
+
+    // inequality
+    for (const c of cons) {
+      if (c.op !== '<>' || !c.val) continue;
+      if (c.val.kind === 'param') {
+        paramVal(c.val.name, () => (typeof vals[0]?.js === 'number' ? -1 : '__none__'));
+        continue;
+      }
+      vals = vals.map(v => {
+        if (!v || v.js === undefined || JSON.stringify(v.js) !== JSON.stringify(c.val.js)) return v;
+        if (typeof v.js === 'number') return lit(v.js + 1);
+        if (typeof v.js === 'boolean') return lit(!v.js);
+        return lit(String(v.js) + '_other');
+      });
+    }
+    return vals;
+  }
+  function name_in(obj, k) { return Object.prototype.hasOwnProperty.call(obj, k); }
+
+  // ---------------------------------------------------------------- sample graph
+  function buildSample(model, copies) {
+    copies = Math.max(1, Math.min(20, copies | 0 || 1));
+    const params = {};
+    const nodes = model.nodes.filter(n => !n.phantom && n.origin !== 'create');
+    const nodeSet = new Set(nodes);
+    const rels = model.rels.filter(r => !r.phantom && r.origin !== 'create' && nodeSet.has(r.from) && nodeSet.has(r.to));
+    const elems = [...nodes, ...rels];
+
+    // group properties linked by equality joins (a.x = b.y)
+    const keyOf = (el, p) => el.idx + '|' + p;
+    const parent = new Map();
+    const find = k => { while (parent.has(k) && parent.get(k) !== k) k = parent.get(k); return k; };
+    const members = new Map();
+    for (const el of elems) for (const p of el.props.keys()) { const k = keyOf(el, p); parent.set(k, k); members.set(k, { el, prop: p }); }
+    for (const j of model.joins) {
+      const a = keyOf(j.a.el, j.a.prop), b = keyOf(j.b.el, j.b.prop);
+      if (!members.has(a) || !members.has(b)) continue;
+      parent.set(find(b), find(a));
+    }
+    const groups = new Map();
+    for (const k of members.keys()) {
+      const r = find(k);
+      if (!groups.has(r)) groups.set(r, []);
+      groups.get(r).push(k);
+    }
+    const values = new Map();
+    for (const [rep, keys] of groups) {
+      const m0 = members.get(rep);
+      const cons = keys.flatMap(k => members.get(k).el.props.get(members.get(k).prop).cons);
+      const vals = resolveValues(m0.el, m0.prop, cons, copies, params);
+      for (const k of keys) values.set(k, vals);
+    }
+
+    // parameters not tied to a property
+    for (const [name, info] of model.params) {
+      if (name in params) continue;
+      if (info.ctx === 'limit') params[name] = 25;
+      else if (info.ctx === 'skip') params[name] = 0;
+      else if (info.ctx === 'list' || info.ctx === 'in') params[name] = info.hints.length ? [gen({ kind: 'node', idx: 0, alts: [[]] }, info.hints[0], 0, { json: true }).js] : [1, 2, 3];
+      else if (info.hints.length) params[name] = gen({ kind: 'node', idx: 0, alts: [[]] }, info.hints[0], 0, { json: true }).js;
+      else params[name] = null;
+    }
+
+    // variable names
+    const used = new Set();
+    const baseName = el => {
+      let b = el.var && /^[A-Za-z_][A-Za-z0-9_]*$/.test(el.var) ? el.var : (el.kind === 'node' ? 'n' : 'r') + el.idx;
+      while (used.has(b)) b += '_';
+      used.add(b);
+      return b;
+    };
+    const names = new Map(elems.map(el => [el, baseName(el)]));
+
+    const propsCy = (el, c) => {
+      const parts = [];
+      for (const p of el.props.keys()) {
+        const v = values.get(keyOf(el, p))?.[c];
+        if (v && v.cy !== 'null') parts.push(`${cyId(p)}: ${v.cy}`);
+      }
+      return parts.length ? ' {' + parts.join(', ') + '}' : '';
+    };
+    const labelCy = labels => labels.map(l => ':' + cyId(l)).join('');
+    const sameLabels = (a, b, c) => JSON.stringify([...labelsFor(a, c)].sort()) === JSON.stringify([...labelsFor(b, c)].sort());
+
+    const lines = [`// Sample graph instantiated from the query's patterns (${copies} cop${copies === 1 ? 'y' : 'ies'})`];
+    let nodeCount = 0, relCount = 0;
+    for (let c = 0; c < copies; c++) {
+      const parts = [];
+      const nv = el => `${names.get(el)}_${c + 1}`;
+      for (const n of nodes) { parts.push(`(${nv(n)}${labelCy(labelsFor(n, c))}${propsCy(n, c)})`); nodeCount++; }
+      for (const r of rels) {
+        const type = cyId(relTypeFor(r, c));
+        const props = propsCy(r, c);
+        const hops = r.varLen ? Math.max(1, Math.min(Math.max(r.min, 2), r.max)) : 1;
+        let prev = nv(r.from);
+        for (let h = 1; h <= hops; h++) {
+          let next = nv(r.to);
+          if (h < hops) {
+            next = `${names.get(r)}_hop${h}_${c + 1}`;
+            const lbl = sameLabels(r.from, r.to, c) ? labelCy(labelsFor(r.from, c)) : '';
+            parts.push(`(${next}${lbl})`);
+            nodeCount++;
+          }
+          parts.push(`(${prev})-[:${type}${props}]->(${next})`);
+          relCount++;
+          prev = next;
+        }
+      }
+      if (!parts.length) continue;
+      lines.push(`// copy ${c + 1}`);
+      lines.push('CREATE ' + parts.join(',\n       ') + ';');
+    }
+    return { script: lines.join('\n'), params, nodeCount, relCount };
+  }
+
+  // ---------------------------------------------------------------- human-readable model
+  function describe(model) {
+    const nodeTxt = n => {
+      const labels = n.alts.map(a => a.join('&')).filter(Boolean).join('|');
+      return { var: n.var, labels, props: [...n.props.keys()] };
+    };
+    return {
+      nodes: model.nodes.filter(n => n.origin !== 'create').map(n => ({ ...nodeTxt(n), phantom: n.phantom })),
+      rels: model.rels.filter(r => r.origin !== 'create').map(r => ({
+        var: r.var,
+        types: r.alts.map(a => a.join('&')).filter(Boolean).join('|'),
+        props: [...r.props.keys()],
+        from: nodeTxt(r.from), to: nodeTxt(r.to), dir: r.dir,
+        range: r.varLen ? `*${r.min}..${r.max === Infinity ? '' : r.max}` : '',
+        phantom: r.phantom,
+      })),
+      created: model.nodes.filter(n => n.origin === 'create').length + model.rels.filter(r => r.origin === 'create').length,
+      warnings: model.warnings,
+    };
+  }
+
+  return { tokenize, analyze, buildSample, describe };
+})();
+// ==MODEL-END==
+</script>
+
+<script type="module">
+const MFC = ModelFromCypher;
+const $ = id => document.getElementById(id);
+
+const RELATE_URL = 'https://cdn.jsdelivr.net/npm/@relate/relate-wasm@1.7.0/relate.js';
+const NVL_URL = 'https://esm.sh/@neo4j-nvl/base@2.1.2';
+const NVL_IH_URL = 'https://esm.sh/@neo4j-nvl/interaction-handlers@2.1.2';
+
+const EXAMPLES = {
+  'Movies — actors & directors': `MATCH (p:Person)-[:ACTED_IN]->(m:Movie)<-[:DIRECTED]-(d:Person)
+WHERE m.released > 1995 AND p.name STARTS WITH 'K'
+RETURN p.name AS actor, m.title AS movie, d.name AS director
+ORDER BY m.released DESC`,
+  'Fraud — money transfers': `MATCH (c:Customer)-[:HAS_ACCOUNT]->(a:Account)-[t:TRANSFER]->(b:Account)<-[:HAS_ACCOUNT]-(c2:Customer)
+WHERE t.amount >= $minAmount AND c <> c2 AND a.country IN ['UK', 'FR']
+RETURN c.name, c2.name, sum(t.amount) AS total
+ORDER BY total DESC LIMIT $limit`,
+  'Routes — variable length path': `MATCH p = (a:Station {name: $from})-[:LINK*1..4]->(b:Station {name: $to})
+RETURN p, length(p) AS hops`,
+  'Social — EXISTS & OPTIONAL MATCH': `MATCH (u:User {id: $userId})-[:FOLLOWS]->(f:User)
+WHERE NOT EXISTS { (f)-[:BLOCKED]->(u) } AND f.active = true
+OPTIONAL MATCH (f)-[:POSTED]->(post:Post)
+WHERE post.createdAt > datetime('2024-01-01T00:00:00Z')
+RETURN f.username, count(post) AS posts`,
+  'Quantified path pattern': `MATCH (a:Account WHERE a.risk = 'high')-[:TRANSFER]->{2,3}(b:Account)
+RETURN a, b`,
+  'Label expressions & joins': `MATCH (n:Person|Company)-[:OWNS|CONTROLS]->(asset:Asset&Listed),
+      (asset)-[:LISTED_ON]->(x:Exchange)
+WHERE x.country = n.country AND asset.value > 1000000
+RETURN n, asset, x`,
+  'MERGE & SET (write query)': `MATCH (p:Product {sku: $sku})
+MERGE (p)-[:IN_CATEGORY]->(c:Category {name: $category})
+SET p.updatedAt = datetime()
+RETURN p, c`,
+};
+
+const PALETTE = ['#ffdf81', '#c990c0', '#f79767', '#57c7e3', '#f16667', '#d9c8ae', '#8dcc93', '#ecb5c9', '#4c8eda', '#ffc454', '#da7194', '#569480', '#a5abb6'];
+const labelColors = new Map();
+const colorFor = label => {
+  if (!label) return '#a5abb6';
+  if (!labelColors.has(label)) labelColors.set(label, PALETTE[labelColors.size % (PALETTE.length - 1)]);
+  return labelColors.get(label);
+};
+
+let RelateDb = null, db = null;
+let NVL = null, IH = null;
+let nvl = null, handlers = [];
+let graph = { nodes: new Map(), rels: new Map() };
+let highlight = null; // { nodes:Set, rels:Set }
+let fitPending = false;
+
+// ---------------------------------------------------------------- status & tabs
+function setStatus(text, cls = '') {
+  $('statusText').textContent = text;
+  $('status').className = 'pill ' + cls;
+}
+function showTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('.tab-body').forEach(b => b.classList.toggle('active', b.id === 'tab-' + name));
+  const actions = $('tabActions');
+  actions.innerHTML = '';
+  if (name === 'script') {
+    actions.append(mkBtn('Reload graph', () => reloadFromScript()), ' ', mkBtn('Copy', () => copyText($('script').value)));
+  } else if (name === 'results') {
+    actions.append(mkBtn('Re-run', () => runQuery()));
+  }
+}
+function mkBtn(label, fn) {
+  const b = document.createElement('button');
+  b.className = 'btn small';
+  b.textContent = label;
+  b.onclick = fn;
+  return b;
+}
+async function copyText(s) {
+  try { await navigator.clipboard.writeText(s); setStatus('Copied to clipboard', 'ready'); } catch { /* ignore */ }
+}
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => showTab(t.dataset.tab)));
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// ---------------------------------------------------------------- engine loading
+async function loadLibraries() {
+  const [relate, nvlBase, nvlIh] = await Promise.allSettled([import(RELATE_URL), import(NVL_URL), import(NVL_IH_URL)]);
+  if (nvlBase.status === 'fulfilled' && nvlIh.status === 'fulfilled') { NVL = nvlBase.value.NVL; IH = nvlIh.value; }
+  else console.error(nvlBase.reason || nvlIh.reason);
+  if (relate.status !== 'fulfilled') throw new Error('Could not load Relate WASM: ' + relate.reason);
+  setStatus('Initialising Relate (≈17 MB WASM)…');
+  await relate.value.default();
+  RelateDb = relate.value.RelateDb;
+  db = new RelateDb();
+  if (!NVL) throw new Error('Relate is ready, but the Neo4j Visualization Library failed to load.');
+}
+
+function exec(query, params) {
+  return JSON.parse(db.execute(query, params ? JSON.stringify(params) : null));
+}
+
+// ---------------------------------------------------------------- generate
+function renderModel(desc) {
+  const el = $('model');
+  const nodeHtml = n => `(<span class="var">${esc(n.var || '')}</span>${n.labels ? '<span class="lbl">:' + esc(n.labels) + '</span>' : ''}${n.props.length ? ' {<span class="prop">' + n.props.map(esc).join(', ') + '</span>}' : ''})`;
+  const shortNode = n => `(<span class="var">${esc(n.var || '')}</span>${n.labels ? '<span class="lbl">:' + esc(n.labels) + '</span>' : ''})`;
+  let html = '';
+  desc.warnings.forEach(w => { html += `<div class="warn">⚠ ${esc(w)}</div>`; });
+  html += `<h3>Nodes (${desc.nodes.filter(n => !n.phantom).length})</h3><ul>`;
+  desc.nodes.forEach(n => { html += `<li class="${n.phantom ? 'phantom' : ''}">${nodeHtml(n)}${n.phantom ? ' <span class="note">— negated pattern, not instantiated</span>' : ''}</li>`; });
+  html += '</ul>';
+  html += `<h3>Relationships (${desc.rels.filter(r => !r.phantom).length})</h3><ul>`;
+  desc.rels.forEach(r => {
+    const body = `[<span class="var">${esc(r.var || '')}</span>${r.types ? '<span class="typ">:' + esc(r.types) + '</span>' : ''}${esc(r.range)}${r.props.length ? ' {<span class="prop">' + r.props.map(esc).join(', ') + '</span>}' : ''}]`;
+    const arrow = r.dir === 'none' ? `-${body}-` : `-${body}->`;
+    html += `<li class="${r.phantom ? 'phantom' : ''}">${shortNode(r.from)}${arrow}${shortNode(r.to)}${r.phantom ? ' <span class="note">— negated pattern, not instantiated</span>' : ''}</li>`;
+  });
+  html += '</ul>';
+  if (desc.created) html += `<div class="note">${desc.created} element(s) created by the query itself (CREATE) are not part of the sample graph.</div>`;
+  el.innerHTML = html;
+}
+
+async function generate() {
+  if (!db) return;
+  const query = $('query').value;
+  localStorage.setItem('mfc.query', query);
+  history.replaceState(null, '', '#q=' + encodeURIComponent(query));
+  const copies = Math.max(1, Math.min(10, parseInt($('copies').value, 10) || 1));
+  localStorage.setItem('mfc.copies', String(copies));
+  let model;
+  try {
+    model = MFC.analyze(query);
+  } catch (e) {
+    console.error(e);
+    $('model').innerHTML = `<div class="msg error">Could not parse the query patterns: ${esc(e.message)}</div>`;
+    showTab('model');
+    return;
+  }
+  renderModel(MFC.describe(model));
+  const sample = MFC.buildSample(model, copies);
+  $('script').value = sample.script;
+  $('params').value = JSON.stringify(sample.params, null, 2);
+  if (!loadScript(sample.script)) return;
+  runQuery();
+}
+
+function loadScript(script) {
+  db.reset();
+  labelColors.clear();
+  const envs = db.executeScript(script, null).map(s => JSON.parse(s));
+  const failed = envs.find(e => e.error);
+  if (failed) {
+    $('scriptMsg').className = 'msg error';
+    $('scriptMsg').textContent = 'Sample data script failed:\n' + failed.error;
+    showTab('script');
+    fetchGraph();
+    renderGraph();
+    return false;
+  }
+  $('scriptMsg').className = 'msg';
+  $('scriptMsg').textContent = 'Generated Cypher that creates the sample graph. Edit it and click “Reload graph” to use your own data.';
+  fetchGraph();
+  highlight = null;
+  renderGraph();
+  return true;
+}
+
+function reloadFromScript() {
+  if (!db) return;
+  if (loadScript($('script').value)) runQuery();
+}
+
+function fetchGraph() {
+  graph = { nodes: new Map(), rels: new Map() };
+  const n = exec('MATCH (n) RETURN n LIMIT 2000');
+  (n.rows || []).forEach(r => graph.nodes.set(r.n.id, r.n));
+  const r = exec('MATCH ()-[r]->() RETURN r LIMIT 5000');
+  (r.rows || []).forEach(x => graph.rels.set(x.r.id, x.r));
+}
+
+// ---------------------------------------------------------------- run the user's query
+function collectElements(value, acc) {
+  if (value === null || typeof value !== 'object') return;
+  if (Array.isArray(value)) { value.forEach(v => collectElements(v, acc)); return; }
+  if (value.kind === 'node') { acc.nodes.add(value.id); return; }
+  if (value.kind === 'relationship') { acc.rels.add(value.id); acc.nodes.add(value.start_node); acc.nodes.add(value.end_node); return; }
+  Object.values(value).forEach(v => collectElements(v, acc));
+}
+
+function runQuery() {
+  if (!db) return;
+  const query = $('query').value.trim();
+  if (!query) return;
+  let params;
+  try {
+    params = JSON.parse($('params').value || '{}');
+  } catch (e) {
+    $('results').innerHTML = `<div class="msg error">Parameters are not valid JSON: ${esc(e.message)}</div>`;
+    showTab('results');
+    return;
+  }
+  const keep = $('keepWrites').checked;
+  let envs = [];
+  let thrown = null;
+  db.begin();
+  try {
+    envs = db.executeScript(query, JSON.stringify(params)).map(s => JSON.parse(s));
+  } catch (e) {
+    thrown = e;
+  } finally {
+    const failed = thrown || envs.some(e => e.error);
+    try { if (keep && !failed) db.commit(); else db.rollback(); } catch { /* transaction already closed */ }
+  }
+  if (keep) fetchGraph();
+
+  const last = envs[envs.length - 1];
+  const err = thrown ? String(thrown.message || thrown) : envs.find(e => e.error)?.error;
+  const acc = { nodes: new Set(), rels: new Set() };
+  envs.forEach(e => (e.rows || []).forEach(row => collectElements(row, acc)));
+  highlight = acc.nodes.size || acc.rels.size ? acc : null;
+  renderResults(last, err, envs);
+  if (keep) renderGraph(); else applyHighlight();
+}
+
+function cellText(v) {
+  if (v === null || v === undefined) return 'null';
+  if (Array.isArray(v)) {
+    if (v.length && v.every(x => x && (x.kind === 'node' || x.kind === 'relationship'))) return v.map(cellText).join('');
+    return '[' + v.map(cellText).join(', ') + ']';
+  }
+  if (typeof v === 'object') {
+    if (v.kind === 'node') return `(${v.labels.map(l => ':' + l).join('')} ${shortProps(v.properties)})`;
+    if (v.kind === 'relationship') return `-[:${v.type}${Object.keys(v.properties).length ? ' ' + shortProps(v.properties) : ''}]-`;
+    return '{' + Object.entries(v).map(([k, x]) => `${k}: ${cellText(x)}`).join(', ') + '}';
+  }
+  return typeof v === 'string' ? JSON.stringify(v) : String(v);
+}
+function shortProps(p) {
+  const e = Object.entries(p || {});
+  if (!e.length) return '';
+  return '{' + e.slice(0, 3).map(([k, v]) => `${k}: ${typeof v === 'object' ? '…' : JSON.stringify(v)}`).join(', ') + (e.length > 3 ? ', …' : '') + '}';
+}
+
+function renderResults(env, err, envs) {
+  const out = $('results');
+  const badge = $('resultBadge');
+  if (err) {
+    out.innerHTML = `<div class="msg error">${esc(err)}</div>`;
+    badge.textContent = '!';
+    showTab('results');
+    return;
+  }
+  if (!env) { out.innerHTML = '<div class="msg">No statement was run.</div>'; badge.textContent = ''; return; }
+  const rows = env.rows || [];
+  const cols = env.columns || [];
+  const stats = Object.entries(env.stats || {}).filter(([, v]) => v).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`);
+  const keep = $('keepWrites').checked;
+  let html = `<div class="msg ${rows.length ? 'ok' : ''}">${rows.length} row${rows.length === 1 ? '' : 's'}${env.elapsed_ms != null ? ` in ${env.elapsed_ms.toFixed(1)} ms` : ''}`;
+  if (envs.length > 1) html += ` (last of ${envs.length} statements)`;
+  if (stats.length) html += ` · ${esc(stats.join(', '))}${keep ? '' : ' (rolled back)'}`;
+  html += '</div>';
+  (env.notifications || []).forEach(n => { html += `<div class="warn" style="padding:2px 12px">⚠ ${esc(n.title || n.code || '')}${n.description ? ': ' + esc(n.description) : ''}</div>`; });
+  if (!rows.length) html += '<div class="msg">The query returned no rows against the sample graph. Check the Model tab, or edit the Sample data / Parameters.</div>';
+  if (cols.length && rows.length) {
+    html += '<table class="results"><thead><tr>' + cols.map(c => `<th>${esc(c)}</th>`).join('') + '</tr></thead><tbody>';
+    rows.slice(0, 500).forEach(r => { html += '<tr>' + cols.map(c => `<td>${esc(cellText(r[c]))}</td>`).join('') + '</tr>'; });
+    html += '</tbody></table>';
+  }
+  out.innerHTML = html;
+  badge.textContent = String(rows.length);
+  showTab('results');
+}
+
+// ---------------------------------------------------------------- graph rendering
+const CAPTION_KEYS = ['name', 'title', 'username', 'fullName', 'displayName', 'label', 'code', 'sku', 'id', 'email'];
+function nodeCaption(n) {
+  const p = n.properties || {};
+  let key = CAPTION_KEYS.find(k => p[k] !== undefined && p[k] !== null && typeof p[k] !== 'object');
+  if (!key) key = Object.keys(p).find(k => typeof p[k] === 'string');
+  const txt = key ? String(p[key]) : (n.labels[0] || '');
+  return txt.length > 22 ? txt.slice(0, 20) + '…' : txt;
+}
+
+function toNvl() {
+  const hn = highlight?.nodes, hr = highlight?.rels;
+  const nodes = [...graph.nodes.values()].map(n => ({
+    id: 'n' + n.id,
+    caption: nodeCaption(n),
+    color: colorFor(n.labels[0]),
+    size: 28,
+    selected: !!hn && hn.has(n.id),
+    disabled: !!hn && !hn.has(n.id),
+  }));
+  const rels = [...graph.rels.values()].map(r => ({
+    id: 'r' + r.id,
+    from: 'n' + r.start_node,
+    to: 'n' + r.end_node,
+    type: r.type,
+    caption: r.type,
+    color: '#8592a8',
+    width: 1.5,
+    selected: !!hr && hr.has(r.id),
+    disabled: !!hn && !hr.has(r.id) && !(hn.has(r.start_node) && hn.has(r.end_node)),
+  }));
+  return { nodes, rels };
+}
+
+function destroyGraph() {
+  handlers.forEach(h => { try { h.destroy(); } catch { /* ignore */ } });
+  handlers = [];
+  if (nvl) { try { nvl.destroy(); } catch { /* ignore */ } nvl = null; }
+}
+
+function renderGraph() {
+  destroyGraph();
+  $('inspector').style.display = 'none';
+  const { nodes, rels } = toNvl();
+  $('empty').style.display = nodes.length ? 'none' : 'flex';
+  updateStats();
+  renderLegend();
+  if (!nodes.length || !NVL) return;
+  fitPending = true;
+  nvl = new NVL($('graph'), nodes, rels, {
+    layout: $('layout').value,
+    renderer: 'canvas',
+    disableTelemetry: true,
+    disableWebWorkers: true,
+    minZoom: 0.05,
+    maxZoom: 6,
+    styling: {
+      selectedBorderColor: '#1765c1',
+      disabledItemColor: '#dde2ea',
+      disabledItemFontColor: '#a3abba',
+      defaultRelationshipColor: '#8592a8',
+    },
+  }, {
+    onLayoutDone: () => {
+      if (fitPending && nvl) { fitPending = false; fitAll(); }
+    },
+    onError: e => console.error('NVL', e),
+  });
+  const click = new IH.ClickInteraction(nvl, { selectOnClick: false });
+  click.updateCallback('onNodeClick', n => inspect('node', n.id));
+  click.updateCallback('onRelationshipClick', r => inspect('rel', r.id));
+  click.updateCallback('onCanvasClick', () => { $('inspector').style.display = 'none'; });
+  handlers = [
+    click,
+    new IH.ZoomInteraction(nvl),
+    new IH.PanInteraction(nvl),
+    new IH.DragNodeInteraction(nvl),
+    new IH.HoverInteraction(nvl, { drawShadowOnHover: true }),
+  ];
+  setTimeout(() => { if (fitPending && nvl) { fitPending = false; fitAll(); } }, 1500);
+}
+
+function fitAll() {
+  if (!nvl) return;
+  const ids = nvl.getNodes().map(n => n.id);
+  if (ids.length) nvl.fit(ids);
+}
+
+function applyHighlight() {
+  if (!nvl) { renderGraph(); return; }
+  const { nodes, rels } = toNvl();
+  nvl.addAndUpdateElementsInGraph(
+    nodes.map(({ id, selected, disabled }) => ({ id, selected, disabled })),
+    rels.map(({ id, selected, disabled }) => ({ id, selected, disabled })),
+  );
+  updateStats();
+}
+
+function updateStats() {
+  $('graphStats').textContent = graph.nodes.size
+    ? `${graph.nodes.size} nodes · ${graph.rels.size} relationships`
+    : 'No graph';
+  $('hlStats').textContent = highlight
+    ? `Query result: ${[...highlight.nodes].filter(id => graph.nodes.has(id)).length} nodes, ${[...highlight.rels].filter(id => graph.rels.has(id)).length} relationships highlighted`
+    : '';
+  $('clearHl').style.display = highlight ? '' : 'none';
+}
+
+function renderLegend() {
+  const lg = $('legend');
+  const lc = new Map(), tc = new Map();
+  graph.nodes.forEach(n => { const l = n.labels[0] || '(no label)'; lc.set(l, (lc.get(l) || 0) + 1); });
+  graph.rels.forEach(r => tc.set(r.type, (tc.get(r.type) || 0) + 1));
+  if (!lc.size) { lg.style.display = 'none'; return; }
+  let html = '<div class="row">';
+  lc.forEach((c, l) => { html += `<span class="chip" style="background:${colorFor(l === '(no label)' ? '' : l)}">${esc(l)} <span class="n">${c}</span></span>`; });
+  html += '</div>';
+  if (tc.size) {
+    html += '<div class="row">';
+    tc.forEach((c, t) => { html += `<span class="chip rel">${esc(t)} <span class="n">${c}</span></span>`; });
+    html += '</div>';
+  }
+  lg.innerHTML = html;
+  lg.style.display = 'block';
+}
+
+function inspect(kind, nvlId) {
+  const id = Number(nvlId.slice(1));
+  const el = kind === 'node' ? graph.nodes.get(id) : graph.rels.get(id);
+  if (!el) return;
+  const box = $('inspector');
+  let head;
+  if (kind === 'node') {
+    head = el.labels.map(l => `<span class="chip" style="background:${colorFor(l)}">${esc(l)}</span>`).join('') || '<span class="chip" style="background:#e7ebf3">(no label)</span>';
+  } else {
+    const from = graph.nodes.get(el.start_node), to = graph.nodes.get(el.end_node);
+    head = `<span class="chip rel">${esc(el.type)}</span><span style="color:#5b6680">${esc(from ? nodeCaption(from) : el.start_node)} → ${esc(to ? nodeCaption(to) : el.end_node)}</span>`;
+  }
+  const rows = Object.entries(el.properties || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(typeof v === 'string' ? v : JSON.stringify(v))}</td></tr>`).join('');
+  box.innerHTML = `<div class="head">${head}<span class="close" title="Close">✕</span></div>
+    <table><tr><td>&lt;id&gt;</td><td>${el.id}</td></tr>${rows}</table>`;
+  box.querySelector('.close').onclick = () => { box.style.display = 'none'; };
+  box.style.display = 'block';
+}
+
+// ---------------------------------------------------------------- wiring
+const exSel = $('examples');
+Object.keys(EXAMPLES).forEach(k => { const o = document.createElement('option'); o.value = k; o.textContent = k; exSel.append(o); });
+exSel.addEventListener('change', () => {
+  if (!exSel.value) return;
+  $('query').value = EXAMPLES[exSel.value];
+  exSel.value = '';
+  generate();
+});
+
+$('generateBtn').addEventListener('click', generate);
+$('runBtn').addEventListener('click', runQuery);
+$('fitBtn').addEventListener('click', fitAll);
+$('clearHl').addEventListener('click', () => { highlight = null; applyHighlight(); });
+$('layout').addEventListener('change', () => {
+  localStorage.setItem('mfc.layout', $('layout').value);
+  if (nvl) { fitPending = true; nvl.setLayout($('layout').value); setTimeout(fitAll, 1200); }
+});
+$('copies').addEventListener('change', () => generate());
+$('keepWrites').addEventListener('change', () => { if ($('keepWrites').checked) return; reloadFromScript(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); }
+  else if (e.key === 'Enter' && e.shiftKey && (document.activeElement === $('query') || document.activeElement === $('params'))) { e.preventDefault(); runQuery(); }
+});
+$('query').addEventListener('keydown', e => {
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const ta = e.target, s = ta.selectionStart;
+    ta.setRangeText('  ', s, ta.selectionEnd, 'end');
+  }
+});
+
+const hashQuery = location.hash.startsWith('#q=') ? decodeURIComponent(location.hash.slice(3)) : null;
+$('query').value = hashQuery || localStorage.getItem('mfc.query') || EXAMPLES['Movies — actors & directors'];
+$('copies').value = localStorage.getItem('mfc.copies') || '3';
+$('layout').value = localStorage.getItem('mfc.layout') || 'forceDirected';
+showTab('model');
+
+loadLibraries()
+  .then(() => {
+    setStatus('Relate WASM ready', 'ready');
+    $('generateBtn').disabled = false;
+    $('runBtn').disabled = false;
+    generate();
+  })
+  .catch(e => {
+    console.error(e);
+    setStatus(e.message, 'error');
+    if (db) { $('generateBtn').disabled = false; $('runBtn').disabled = false; generate(); }
+  });
+</script>
+</body>
+</html>
