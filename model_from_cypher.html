@@ -95,17 +95,30 @@
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-columns: minmax(360px, 32%) 1fr;
-      gap: 12px;
+      grid-template-columns: minmax(280px, 32%) 12px 1fr;
       padding: 12px;
     }
 
     .side {
       min-height: 0;
+      min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 10px;
     }
+
+    .splitter { position: relative; flex: 0 0 auto; touch-action: none; }
+    .splitter::after {
+      content: ''; position: absolute; border-radius: 2px; background: var(--border); transition: background .15s;
+    }
+    .splitter.col { cursor: col-resize; }
+    .splitter.col::after { top: 50%; left: 4px; width: 4px; height: 48px; transform: translateY(-50%); }
+    .splitter.row { height: 10px; cursor: row-resize; }
+    .splitter.row::after { left: 50%; top: 3px; height: 4px; width: 48px; transform: translateX(-50%); }
+    .splitter:hover::after, .splitter.dragging::after { background: var(--accent); }
+    body.resizing { user-select: none; }
+    body.resizing.col { cursor: col-resize; }
+    body.resizing.row { cursor: row-resize; }
+    body.resizing iframe, body.resizing #graph { pointer-events: none; }
 
     .card {
       border: 1px solid var(--border);
@@ -142,12 +155,11 @@
       tab-size: 2;
     }
 
-    #queryCard { flex: 0 0 auto; }
-    #query { height: 190px; }
-    #paramsCard { flex: 0 0 auto; }
-    #params { height: 70px; }
+    #queryCard { flex: 0 0 auto; height: 230px; min-height: 80px; }
+    #paramsCard { flex: 0 0 auto; height: 110px; min-height: 60px; }
+    #query, #params { flex: 1; min-height: 0; }
 
-    #tabsCard { flex: 1; }
+    #tabsCard { flex: 1; min-height: 120px; }
     .tabs { display: flex; gap: 4px; }
     .tab {
       cursor: pointer;
@@ -259,10 +271,12 @@
         <div class="card-h"><span class="title">Cypher query</span><span class="spacer"></span><span><kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> generate</span></div>
         <textarea id="query" spellcheck="false" placeholder="Paste or type a Cypher query, e.g.&#10;MATCH (p:Person)-[:ACTED_IN]->(m:Movie)&#10;WHERE m.released > 2000&#10;RETURN p.name, m.title"></textarea>
       </div>
+      <div class="splitter row" id="splitQuery" title="Drag to resize · double-click to reset"></div>
       <div class="card" id="paramsCard">
         <div class="card-h"><span class="title">Parameters</span><span>(JSON — filled in from the sample data, editable)</span></div>
         <textarea id="params" spellcheck="false">{}</textarea>
       </div>
+      <div class="splitter row" id="splitParams" title="Drag to resize · double-click to reset"></div>
       <div class="card" id="tabsCard">
         <div class="card-h">
           <div class="tabs">
@@ -281,6 +295,8 @@
         <div class="tab-body" id="tab-results"><div id="results"><div class="msg">Run a query to see its results.</div></div></div>
       </div>
     </section>
+
+    <div class="splitter col" id="splitMain" title="Drag to resize · double-click to reset"></div>
 
     <section class="graph-wrap">
       <div id="graph"></div>
@@ -1911,6 +1927,75 @@ function inspect(kind, nvlId) {
   box.querySelector('.close').onclick = () => { box.style.display = 'none'; };
   box.style.display = 'block';
 }
+
+// ---------------------------------------------------------------- resizable panels
+const SIZES_KEY = 'mfc.panelSizes';
+const sizes = JSON.parse(localStorage.getItem(SIZES_KEY) || '{}');
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const SIDE_MIN = 280, GRAPH_MIN = 320, TABS_MIN = 120;
+
+function applySizes() {
+  const main = document.querySelector('main');
+  if (sizes.side) {
+    const max = main.clientWidth - 24 - 12 - GRAPH_MIN;
+    main.style.gridTemplateColumns = `${clamp(sizes.side, SIDE_MIN, Math.max(SIDE_MIN, max))}px 12px 1fr`;
+  } else main.style.gridTemplateColumns = '';
+  $('queryCard').style.height = sizes.query ? sizes.query + 'px' : '';
+  $('paramsCard').style.height = sizes.params ? sizes.params + 'px' : '';
+}
+
+function makeSplitter(handle, axis, onDrag, onReset) {
+  handle.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add('dragging');
+    document.body.classList.add('resizing', axis);
+    const move = ev => onDrag(ev);
+    const up = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.classList.remove('dragging');
+      document.body.classList.remove('resizing', axis);
+      localStorage.setItem(SIZES_KEY, JSON.stringify(sizes));
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up, { once: true });
+    handle.addEventListener('pointercancel', up, { once: true });
+  });
+  handle.addEventListener('dblclick', () => {
+    onReset();
+    applySizes();
+    localStorage.setItem(SIZES_KEY, JSON.stringify(sizes));
+  });
+}
+
+// room the side cards can take before the tabs card drops below its minimum height
+function sideSpareFor(cardId) {
+  const side = document.querySelector('.side');
+  const others = cardId === 'queryCard' ? $('paramsCard').offsetHeight : $('queryCard').offsetHeight;
+  const splitters = [...side.querySelectorAll('.splitter')].reduce((a, s) => a + s.offsetHeight, 0);
+  return side.clientHeight - others - splitters - TABS_MIN;
+}
+
+makeSplitter($('splitMain'), 'col', e => {
+  const main = document.querySelector('main').getBoundingClientRect();
+  sizes.side = clamp(e.clientX - main.left - 12 - 6, SIDE_MIN, main.width - 24 - 12 - GRAPH_MIN);
+  applySizes();
+}, () => { delete sizes.side; });
+
+makeSplitter($('splitQuery'), 'row', e => {
+  const top = $('queryCard').getBoundingClientRect().top;
+  sizes.query = clamp(e.clientY - top - 5, 80, sideSpareFor('queryCard'));
+  applySizes();
+}, () => { delete sizes.query; });
+
+makeSplitter($('splitParams'), 'row', e => {
+  const top = $('paramsCard').getBoundingClientRect().top;
+  sizes.params = clamp(e.clientY - top - 5, 60, sideSpareFor('paramsCard'));
+  applySizes();
+}, () => { delete sizes.params; });
+
+window.addEventListener('resize', applySizes);
+applySizes();
 
 // ---------------------------------------------------------------- wiring
 const exSel = $('examples');
