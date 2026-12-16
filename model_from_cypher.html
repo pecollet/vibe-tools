@@ -173,6 +173,7 @@
     .model .var { color: var(--text); }
     .model .note { color: var(--muted); font-family: inherit; font-size: 11.5px; }
     .warn { color: var(--warn); font-size: 12px; padding: 2px 0; }
+    .note-info { color: var(--accent2); font-size: 12px; padding: 2px 0; }
 
     .msg { padding: 8px 12px; font-size: 12px; color: var(--muted); }
     .msg.error { color: var(--danger); white-space: pre-wrap; font-family: var(--mono); }
@@ -1038,7 +1039,7 @@ const ModelFromCypher = (() => {
     else if (p.includes('url') || p === 'website' || p === 'link' || p === 'homepage') v = `https://example.com/${mainLabel.toLowerCase()}/${s + 1}`;
     else if (p.includes('uuid') || p.includes('guid')) v = `00000000-0000-4000-8000-${pad(s + 1, 12)}`;
     else if (p === 'age') v = 21 + (s * 7) % 50;
-    else if (['year', 'born', 'released', 'founded', 'birthyear', 'birth_year'].includes(p)) v = 1960 + (s * 7) % 60;
+    else if (['year', 'born', 'released', 'founded', 'birthyear', 'birth_year', 'since', 'until'].includes(p)) v = 1960 + (s * 7) % 60;
     else if (p.includes('timestamp') || p === 'ts' || p.endsWith('epoch') || p.endsWith('millis') || p.endsWith('_ms')) v = 1704067200000 + s * 86400000;
     else if (p === 'dob' || p.includes('birthday') || p.includes('birthdate') || /date$/.test(p) || p === 'date' || p === 'day') {
       const d = date(2024, 1 + (s % 12), 1 + (s * 3) % 28);
@@ -1339,6 +1340,121 @@ const ModelFromCypher = (() => {
     return { script: lines.join('\n'), params, nodeCount, relCount };
   }
 
+  // ---------------------------------------------------------------- obfuscated literals
+  // Query logs with obfuscated literals show every literal as a run of asterisks (******).
+  // Replace each one with a value that fits its context, so the query parses and the sample data matches it.
+  function deobfuscate(src) {
+    const toks = tokenize(src);
+    const runs = [];
+    for (let i = 0; i < toks.length; i++) {
+      if (!isP(toks[i], '*')) continue;
+      let j = i;
+      while (isP(toks[j + 1], '*') && toks[j + 1].pos === toks[j].pos + 1) j++;
+      if (j - i + 1 >= 3) runs.push([i, j]);
+      i = j;
+    }
+    if (!runs.length) return { text: src, count: 0 };
+
+    const labelsOf = new Map();
+    toks.forEach((t, i) => {
+      if (isP(t, '(') && toks[i + 1]?.t === 'id' && isP(toks[i + 2], ':') && toks[i + 3]?.t === 'id' && !labelsOf.has(toks[i + 1].v)) {
+        labelsOf.set(toks[i + 1].v, [toks[i + 3].v]);
+      }
+    });
+    const elFor = (v, labels) => ({ kind: 'node', idx: 0, alts: [labels || labelsOf.get(v) || []] });
+    const propRef = k => {
+      if (isP(toks[k], ')')) k--; // toLower(n.name) = ******
+      if (toks[k]?.t === 'id' && isP(toks[k - 1], '.') && toks[k - 2]?.t === 'id') return { v: toks[k - 2].v, prop: toks[k].v };
+      return null;
+    };
+    const strOf = (g, prop) => (typeof g.js === 'string' ? g.js : `${prop}_1`);
+    const forOp = (op, ref, c = 0) => {
+      if (!ref) return op === 'IN' ? "['value']" : "'value'";
+      const el = elFor(ref.v);
+      const s = strOf(gen(el, ref.prop, 0), ref.prop);
+      switch (op) {
+        case 'IN': return `[${gen(el, ref.prop, 0).cy}, ${gen(el, ref.prop, 1).cy}]`;
+        case 'STARTS WITH': return cyStr(s.slice(0, 3));
+        case 'ENDS WITH': return cyStr(s.slice(-3));
+        case 'CONTAINS': return cyStr(s.length > 4 ? s.slice(1, -1) : s);
+        case '=~': return cyStr(s.slice(0, 3).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '.*');
+        case '>': case '>=': return gen(el, ref.prop, 0).cy;
+        case '<': case '<=': return gen(el, ref.prop, 6).cy;
+        default: return gen(el, ref.prop, c).cy;
+      }
+    };
+
+    function literalFor(s, e) {
+      const p1 = toks[s - 1], p2 = toks[s - 2], nx = toks[e + 1];
+      if (isKw(p1, 'LIMIT')) return '10';
+      if (isKw(p1, 'SKIP') || isKw(p1, 'OFFSET')) return '0';
+      if (isKw(p1, 'UNWIND')) return '[1, 2, 3]';
+
+      // map entry: {key: ******}
+      if (isP(p1, ':') && (p2?.t === 'id' || p2?.t === 'str')) {
+        let k = s - 1, d = 0;
+        while (k >= 0) {
+          if (isP(toks[k], '}')) d++;
+          else if (isP(toks[k], '{')) { if (d === 0) break; d--; }
+          k--;
+        }
+        let v = null, m = k - 1;
+        const labels = [];
+        while (m >= 0 && !isP(toks[m], '(') && !isP(toks[m], '[')) {
+          if (toks[m].t === 'id' && isP(toks[m - 1], ':')) labels.unshift(toks[m].v);
+          else if (toks[m].t === 'id' && (isP(toks[m - 1], '(') || isP(toks[m - 1], '['))) v = toks[m].v;
+          m--;
+        }
+        const el = isP(toks[m], '[')
+          ? { kind: 'rel', idx: 0, alts: [labels.length ? labels : ['REL']] }
+          : elFor(v, labels.length ? labels : null);
+        return gen(el, p2.v, 0).cy;
+      }
+
+      // n.prop <op> ******
+      let op = null, opStart = -1;
+      if (p1?.t === 'p' && CMP_OPS.has(p1.v)) { op = p1.v === '!=' ? '<>' : p1.v; opStart = s - 1; }
+      else if (isKw(p1, 'CONTAINS')) { op = 'CONTAINS'; opStart = s - 1; }
+      else if (isKw(p1, 'WITH') && (isKw(p2, 'STARTS') || isKw(p2, 'ENDS'))) { op = p2.u + ' WITH'; opStart = s - 2; }
+      else if (isKw(p1, 'IN')) { op = 'IN'; opStart = s - 1; }
+      if (op) return forOp(op, propRef(opStart - 1));
+
+      // ****** <op> n.prop
+      if (nx?.t === 'p' && CMP_OPS.has(nx.v) && toks[e + 2]?.t === 'id' && isP(toks[e + 3], '.') && toks[e + 4]?.t === 'id') {
+        return forOp(FLIP[nx.v] || nx.v, { v: toks[e + 2].v, prop: toks[e + 4].v });
+      }
+
+      // list element: n.prop IN [******, ******]
+      if (isP(p1, '[') || isP(p1, ',')) {
+        let k = s - 1, d = 0, idx = 0;
+        while (k >= 0) {
+          const t = toks[k];
+          if (isP(t, ']') || isP(t, ')') || isP(t, '}')) d++;
+          else if (isP(t, '(') || isP(t, '{')) { if (d === 0) break; d--; }
+          else if (isP(t, '[')) { if (d === 0) break; d--; }
+          else if (isP(t, ',') && d === 0) idx++;
+          k--;
+        }
+        if (isP(toks[k], '[') && isKw(toks[k - 1], 'IN')) return forOp('=', propRef(k - 2), idx);
+      }
+
+      // temporal / conversion function argument
+      if (isP(p1, '(') && p2?.t === 'id') {
+        const fnArg = { DATE: "'2024-01-15'", DATETIME: "'2024-01-15T10:00:00Z'", LOCALDATETIME: "'2024-01-15T10:00:00'",
+          TIME: "'10:00:00Z'", LOCALTIME: "'10:00:00'", DURATION: "'P1D'", TOINTEGER: "'1'", TOFLOAT: "'1.5'", TOBOOLEAN: "'true'" }[p2.u];
+        if (fnArg) return fnArg;
+      }
+      return "'value'";
+    }
+
+    let out = '', last = 0;
+    for (const [s, e] of runs) {
+      out += src.slice(last, toks[s].pos) + literalFor(s, e);
+      last = toks[e].pos + 1;
+    }
+    return { text: out + src.slice(last), count: runs.length };
+  }
+
   // ---------------------------------------------------------------- human-readable model
   function describe(model) {
     const nodeTxt = n => {
@@ -1360,7 +1476,7 @@ const ModelFromCypher = (() => {
     };
   }
 
-  return { tokenize, analyze, buildSample, describe };
+  return { tokenize, analyze, buildSample, describe, deobfuscate };
 })();
 // ==MODEL-END==
 </script>
@@ -1395,6 +1511,10 @@ RETURN a, b`,
       (asset)-[:LISTED_ON]->(x:Exchange)
 WHERE x.country = n.country AND asset.value > 1000000
 RETURN n, asset, x`,
+  'Obfuscated query log entry': `MATCH (c:Customer {email: ******})-[:PLACED]->(o:Order)-[:CONTAINS]->(p:Product)
+WHERE o.orderDate >= date(******) AND o.total > ****** AND p.category IN [******, ******]
+  AND p.name STARTS WITH ****** AND o.status <> ******
+RETURN c.name, o.orderDate, p.name LIMIT ******`,
   'MERGE & SET (write query)': `MATCH (p:Product {sku: $sku})
 MERGE (p)-[:IN_CATEGORY]->(c:Category {name: $category})
 SET p.updatedAt = datetime()
@@ -1469,6 +1589,7 @@ function renderModel(desc) {
   const nodeHtml = n => `(<span class="var">${esc(n.var || '')}</span>${n.labels ? '<span class="lbl">:' + esc(n.labels) + '</span>' : ''}${n.props.length ? ' {<span class="prop">' + n.props.map(esc).join(', ') + '</span>}' : ''})`;
   const shortNode = n => `(<span class="var">${esc(n.var || '')}</span>${n.labels ? '<span class="lbl">:' + esc(n.labels) + '</span>' : ''})`;
   let html = '';
+  (desc.notes || []).forEach(n => { html += `<div class="note-info">ℹ ${esc(n)}</div>`; });
   desc.warnings.forEach(w => { html += `<div class="warn">⚠ ${esc(w)}</div>`; });
   html += `<h3>Nodes (${desc.nodes.filter(n => !n.phantom).length})</h3><ul>`;
   desc.nodes.forEach(n => { html += `<li class="${n.phantom ? 'phantom' : ''}">${nodeHtml(n)}${n.phantom ? ' <span class="note">— negated pattern, not instantiated</span>' : ''}</li>`; });
@@ -1484,8 +1605,16 @@ function renderModel(desc) {
   el.innerHTML = html;
 }
 
+// replaces obfuscated literals (******) in the editor, so what is shown is what gets parsed and run
+function deobfuscateEditor() {
+  const d = MFC.deobfuscate($('query').value);
+  if (d.count) $('query').value = d.text;
+  return d.count;
+}
+
 async function generate() {
   if (!db) return;
+  const replaced = deobfuscateEditor();
   const query = $('query').value;
   localStorage.setItem('mfc.query', query);
   history.replaceState(null, '', '#q=' + encodeURIComponent(query));
@@ -1500,7 +1629,9 @@ async function generate() {
     showTab('model');
     return;
   }
-  renderModel(MFC.describe(model));
+  const desc = MFC.describe(model);
+  if (replaced) desc.notes = [`Replaced ${replaced} obfuscated literal${replaced === 1 ? '' : 's'} (******) with sample values.`];
+  renderModel(desc);
   const sample = MFC.buildSample(model, copies);
   $('script').value = sample.script;
   $('params').value = JSON.stringify(sample.params, null, 2);
@@ -1553,6 +1684,7 @@ function collectElements(value, acc) {
 
 function runQuery() {
   if (!db) return;
+  deobfuscateEditor();
   const query = $('query').value.trim();
   if (!query) return;
   let params;
