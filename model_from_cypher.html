@@ -157,7 +157,30 @@
 
     #queryCard { flex: 0 0 auto; height: 230px; min-height: 80px; }
     #paramsCard { flex: 0 0 auto; height: 110px; min-height: 60px; }
-    #query, #params { flex: 1; min-height: 0; }
+    #params { flex: 1; min-height: 0; }
+
+    .editor { position: relative; flex: 1; min-height: 0; }
+    .editor pre, .editor textarea {
+      position: absolute; inset: 0; margin: 0; border: 0;
+      padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; line-height: 1.45; tab-size: 2;
+      letter-spacing: normal; white-space: pre; overflow: auto;
+    }
+    .editor pre { pointer-events: none; overflow: hidden; }
+    .editor textarea { color: transparent; caret-color: var(--text); background: transparent; }
+    .editor textarea::selection { background: rgba(90,167,255,.35); }
+    .editor textarea::placeholder { color: rgba(169,182,211,.6); }
+    .hl-kw { color: #c792ea; }
+    .hl-fn { color: #82aaff; }
+    .hl-label { color: #8be9fd; }
+    .hl-type { color: #f7b267; }
+    .hl-prop, .hl-key { color: #b8c6e8; }
+    .hl-var { color: #e7eefc; }
+    .hl-str { color: #a5e075; }
+    .hl-num { color: #f78c6c; }
+    .hl-param { color: #ffcb6b; }
+    .hl-comment { color: #6b7a99; }
+    .hl-obf { color: #ff6b6b; background: rgba(255,107,107,.12); border-radius: 3px; }
+    .editor pre { color: #89ddff; }
 
     #tabsCard { flex: 1; min-height: 120px; }
     .tabs { display: flex; gap: 4px; }
@@ -268,8 +291,12 @@
   <main>
     <section class="side">
       <div class="card" id="queryCard">
-        <div class="card-h"><span class="title">Cypher query</span><span class="spacer"></span><span><kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> generate</span></div>
-        <textarea id="query" spellcheck="false" placeholder="Paste or type a Cypher query, e.g.&#10;MATCH (p:Person)-[:ACTED_IN]->(m:Movie)&#10;WHERE m.released > 2000&#10;RETURN p.name, m.title"></textarea>
+        <div class="card-h"><span class="title">Cypher query</span><span class="spacer"></span><span><kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd> generate</span>
+          <button class="btn small" id="formatBtn" title="Pretty print: one clause per line, indented AND/OR and subqueries, upper-case keywords (⌘/Ctrl+Shift+F)">Format</button></div>
+        <div class="editor">
+          <pre id="queryHl" aria-hidden="true"></pre>
+          <textarea id="query" spellcheck="false" wrap="off" placeholder="Paste or type a Cypher query, e.g.&#10;MATCH (p:Person)-[:ACTED_IN]->(m:Movie)&#10;WHERE m.released > 2000&#10;RETURN p.name, m.title"></textarea>
+        </div>
       </div>
       <div class="splitter row" id="splitQuery" title="Drag to resize · double-click to reset"></div>
       <div class="card" id="paramsCard">
@@ -327,7 +354,7 @@
 // Heuristic Cypher pattern parser + sample-graph generator. No dependencies, so it can be tested outside the page.
 const ModelFromCypher = (() => {
   // ---------------------------------------------------------------- tokenizer
-  function tokenize(src) {
+  function tokenize(src, keepComments = false) {
     const toks = [];
     const n = src.length;
     const isIdStart = c => /[A-Za-z_\u00C0-\uFFFF]/.test(c);
@@ -337,9 +364,13 @@ const ModelFromCypher = (() => {
     while (i < n) {
       const c = src[i];
       if (/\s/.test(c)) { i++; continue; }
-      if (c === '/' && src[i + 1] === '/') { while (i < n && src[i] !== '\n') i++; continue; }
-      if (c === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; continue; }
       const start = i;
+      if (c === '/' && (src[i + 1] === '/' || src[i + 1] === '*')) {
+        if (src[i + 1] === '/') { while (i < n && src[i] !== '\n') i++; }
+        else { const e = src.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; }
+        if (keepComments) toks.push({ t: 'comment', v: src.slice(start, i), raw: src.slice(start, i), pos: start, line: src[start + 1] === '/' });
+        continue;
+      }
       if (c === "'" || c === '"') {
         let v = '';
         i++;
@@ -383,6 +414,13 @@ const ModelFromCypher = (() => {
         while (i < n && isIdChar(src[i])) i++;
         const raw = src.slice(start, i);
         toks.push({ t: 'id', v: raw, u: raw.toUpperCase(), raw, pos: start });
+        continue;
+      }
+      // obfuscated literal: 3+ asterisks, also when spaced out as "* * * *"
+      const obf = c === '*' && /^\*(?: ?\*){2,}/.exec(src.slice(i, i + 200));
+      if (obf) {
+        i += obf[0].length;
+        toks.push({ t: 'obf', v: obf[0], raw: obf[0], pos: start });
         continue;
       }
       const two = src.substr(i, 2);
@@ -1356,19 +1394,214 @@ const ModelFromCypher = (() => {
     return { script: lines.join('\n'), params, nodeCount, relCount };
   }
 
+  // ---------------------------------------------------------------- syntax highlighting & pretty printing
+  const KEYWORDS = new Set(['MATCH', 'OPTIONAL', 'MERGE', 'CREATE', 'WHERE', 'WITH', 'RETURN', 'UNWIND', 'SET', 'DELETE',
+    'DETACH', 'REMOVE', 'CALL', 'YIELD', 'ORDER', 'BY', 'SKIP', 'LIMIT', 'OFFSET', 'UNION', 'ALL', 'DISTINCT', 'AS', 'AND',
+    'OR', 'XOR', 'NOT', 'IN', 'IS', 'NULL', 'TRUE', 'FALSE', 'STARTS', 'ENDS', 'CONTAINS', 'CASE', 'WHEN', 'THEN', 'ELSE',
+    'END', 'ON', 'FOREACH', 'LOAD', 'CSV', 'FROM', 'HEADERS', 'FIELDTERMINATOR', 'EXISTS', 'COUNT', 'COLLECT', 'ASC',
+    'DESC', 'ASCENDING', 'DESCENDING', 'SHORTEST', 'ANY', 'USE', 'FINISH', 'FILTER', 'LET', 'NEXT', 'TRANSACTIONS', 'OF',
+    'ROWS', 'CONCURRENT', 'INDEX', 'CONSTRAINT', 'FOR', 'REQUIRE', 'UNIQUE', 'KEY', 'DROP', 'SHOW', 'IF', 'PROFILE',
+    'EXPLAIN', 'CYPHER', 'GROUP', 'GROUPS', 'PATH', 'PATHS', 'TRAIL', 'WALK', 'ACYCLIC', 'SIMPLE', 'NONE', 'SINGLE',
+    'REPEATABLE', 'DIFFERENT', 'ELEMENTS', 'RELATIONSHIPS', 'ERROR', 'CONTINUE', 'FAIL', 'REPORT', 'STATUS', 'SEARCH']);
+  // keywords that are also function names: a keyword only when not called, e.g. COUNT { … } vs count(x)
+  const FUNC_KW = new Set(['EXISTS', 'COUNT', 'COLLECT', 'ANY', 'ALL', 'NONE', 'SINGLE', 'FILTER', 'KEY', 'INDEX']);
+
+  // per-token category + innermost enclosing bracket
+  function classifyTokens(toks) {
+    const cls = new Array(toks.length);
+    const inner = new Array(toks.length);
+    const brackets = [];
+    const labelish = k => cls[k] === 'label' || cls[k] === 'type';
+    const opener = new Array(toks.length).fill(null);
+    const st = [];
+    toks.forEach((t, i) => { if (isP(t, '(')) st.push(i); else if (isP(t, ')')) opener[i] = st.pop() ?? null; });
+    // ")" closing a label group such as :(A|B)
+    const labelGroupEnd = k => isP(toks[k], ')') && opener[k] != null && ['!', ':', '|', '&'].some(v => isP(toks[opener[k] - 1], v));
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i], prev = toks[i - 1], next = toks[i + 1];
+      const top = brackets[brackets.length - 1];
+      inner[i] = top;
+      if (cls[i]) continue;
+      if (t.t !== 'id') {
+        cls[i] = ({ comment: 'comment', str: 'str', num: 'num', param: 'param', obf: 'obf' })[t.t] || 'op';
+        if (t.t === 'p' && t.v.length === 1 && '([{'.includes(t.v)) brackets.push(t.v);
+        else if (t.t === 'p' && t.v.length === 1 && ')]}'.includes(t.v)) brackets.pop();
+        continue;
+      }
+      // label / relationship type
+      let k = i - 1;
+      while (k >= 0 && (isP(toks[k], '!') || isP(toks[k], '('))) k--;
+      const relCtx = top === '[' || (top === '(' && brackets[brackets.length - 2] === '[' && isP(toks[k + 1], '('));
+      const labelKind = relCtx ? 'type' : 'label';
+      if (isP(prev, '.')) cls[i] = 'prop';
+      else if (isP(toks[k], ':') && top !== '{' && !isP(toks[k - 1], ':')) cls[i] = labelKind;
+      else if ((isP(toks[k], '|') || isP(toks[k], '&')) && (labelish(k - 1) || labelGroupEnd(k - 1))) cls[i] = labelKind;
+      else if (isKw(toks[k], 'IS') && !(isKw(t, 'NOT') || isKw(t, 'NULL') || t.u === 'NORMALIZED' || t.u === 'TYPED')) cls[i] = labelKind;
+      else if (top === '{' && isP(next, ':')) cls[i] = 'key';
+      else if (!t.q && KEYWORDS.has(t.u) && !(FUNC_KW.has(t.u) && isP(next, '('))) cls[i] = 'kw';
+      else {
+        let e = i;
+        while (isP(toks[e + 1], '.') && toks[e + 2]?.t === 'id') e += 2;
+        if (isP(toks[e + 1], '(')) { for (let m = i; m <= e; m++) { cls[m] = toks[m].t === 'id' ? 'fn' : 'op'; inner[m] = top; } }
+        else cls[i] = 'var';
+      }
+    }
+    return { cls, inner };
+  }
+
+  const escHtml = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+
+  function highlight(src) {
+    const toks = tokenize(src, true);
+    const { cls } = classifyTokens(toks);
+    let html = '', last = 0;
+    toks.forEach((t, i) => {
+      html += escHtml(src.slice(last, t.pos));
+      const c = cls[i];
+      html += c === 'op' ? escHtml(t.raw) : `<span class="hl-${c}">${escHtml(t.raw)}</span>`;
+      last = t.pos + t.raw.length;
+    });
+    html += escHtml(src.slice(last));
+    return html + (src.endsWith('\n') || !src ? ' ' : '');
+  }
+
+  const BREAK_KW = new Set(['MATCH', 'OPTIONAL', 'MERGE', 'CREATE', 'WHERE', 'WITH', 'RETURN', 'UNWIND', 'SET', 'DELETE',
+    'DETACH', 'REMOVE', 'ORDER', 'SKIP', 'LIMIT', 'OFFSET', 'CALL', 'UNION', 'FOREACH', 'LOAD', 'FINISH', 'FILTER', 'LET',
+    'USE', 'NEXT', 'ON']);
+
+  function format(src) {
+    const toks = tokenize(src, true);
+    const N = toks.length;
+    const { cls, inner } = classifyTokens(toks);
+    const matchOf = new Array(N).fill(null);
+    const st = [];
+    toks.forEach((t, i) => {
+      if (t.t !== 'p' || t.v.length !== 1) return;
+      if ('([{'.includes(t.v)) st.push(i);
+      else if (')]}'.includes(t.v)) { const o = st.pop(); if (o !== undefined) { matchOf[o] = i; matchOf[i] = o; } }
+    });
+    const kw = (i, w) => cls[i] === 'kw' && toks[i].u === w;
+
+    // pattern arrows and quantifiers are written without spaces: (a)-[:R]->{1,3}(b)
+    const arrow = new Array(N).fill(false);
+    toks.forEach((t, i) => {
+      const p = toks[i - 1], n = toks[i + 1];
+      if (isP(t, '-') && (isP(p, ')') || isP(p, ']') || isP(p, '<') || (isP(p, '-') && arrow[i - 1])) && (isP(n, '[') || isP(n, '-') || isP(n, '>') || isP(n, '('))) arrow[i] = true;
+      else if (isP(t, '<') && isP(n, '-') && (isP(p, ')') || isP(p, ']'))) arrow[i] = true;
+      else if (isP(t, '>') && arrow[i - 1]) arrow[i] = true;
+      else if (isP(t, '-') && arrow[i - 1] && isP(p, ']')) arrow[i] = true;
+    });
+    const quant = new Array(N).fill(false); // {m,n} quantifier braces and their content
+    toks.forEach((t, i) => {
+      if (isP(t, '{') && matchOf[i] != null && (arrow[i - 1] || isP(toks[i - 1], ')')) && (toks[i + 1]?.t === 'num' || isP(toks[i + 1], ','))) {
+        for (let k = i; k <= matchOf[i]; k++) quant[k] = true;
+      }
+      if ((isP(t, '+') || isP(t, '*')) && (arrow[i - 1] || (isP(toks[i - 1], ')') && matchOf[i - 1] != null && isP(toks[matchOf[i - 1] + 1], '(')))
+          && (isP(toks[i + 1], '(') || !toks[i + 1])) quant[i] = true;
+    });
+    const unary = new Array(N).fill(false);
+    toks.forEach((t, i) => {
+      const p = toks[i - 1];
+      if ((isP(t, '-') || isP(t, '+')) && !arrow[i] && !quant[i] && (!p || (p.t === 'p' && !')]}'.includes(p.v)) || cls[i - 1] === 'kw')) unary[i] = true;
+    });
+    // subquery braces: a block (multi-line) when the body holds clauses, inline otherwise
+    const braceKind = new Array(N).fill(null);
+    toks.forEach((t, i) => {
+      if (!isP(t, '{') || matchOf[i] == null) return;
+      const p = toks[i - 1];
+      const subq = (p && cls[i - 1] === 'kw' && ['EXISTS', 'COUNT', 'COLLECT', 'CALL'].includes(p.u))
+        || (isP(p, ')') && matchOf[i - 1] != null && kw(matchOf[i - 1] - 1, 'CALL'));
+      if (!subq) return;
+      let block = false;
+      for (let k = i + 1; k < matchOf[i]; k++) if (cls[k] === 'kw' && BREAK_KW.has(toks[k].u)) { block = true; break; }
+      braceKind[i] = braceKind[matchOf[i]] = block ? 'block' : 'inline';
+    });
+
+    const relStar = i => isP(toks[i], '*') && inner[i] === '[' ;
+    function space(i) {
+      const t = toks[i], p = toks[i - 1];
+      if (!p) return false;
+      if (p.t === 'comment') return true;
+      const pv = p.t === 'p' ? p.v : null, tv = t.t === 'p' ? t.v : null;
+      if (arrow[i] || arrow[i - 1]) return false;
+      if (quant[i]) return false;
+      if (quant[i - 1]) return !isP(t, '(');
+      if (pv === '(' || pv === '[' || pv === '.' || pv === '..' || pv === '!' || pv === '::') return false;
+      if (pv === '{') return braceKind[i - 1] === 'inline';
+      if (tv === '}') return braceKind[i] === 'inline';
+      if (tv === ')' || tv === ']' || tv === ',' || tv === '.' || tv === ';' || tv === '..' || tv === '::') return false;
+      if (tv === ':') return false;
+      if (pv === ':') return inner[i - 1] === '{' && cls[i - 2] === 'key';
+      if (unary[i - 1]) return false;
+      const labelSide = k => cls[k] === 'label' || cls[k] === 'type';
+      if ((tv === '|' || tv === '&') && (labelSide(i + 1) || isP(toks[i + 1], ':') || isP(toks[i + 1], '!'))) return false;
+      if ((pv === '|' || pv === '&') && (labelSide(i) || isP(t, ':') || isP(t, '!'))) return false;
+      if (relStar(i) || relStar(i - 1)) return false;
+      if (tv === '(') return cls[i - 1] !== 'fn';
+      return true;
+    }
+
+    let out = '';
+    let depth = 0;
+    const frames = [{ block: true, clause: null }];
+    const frame = () => { for (let k = frames.length - 1; k >= 0; k--) if (frames[k].block) return frames[k]; return frames[0]; };
+    const nested = () => frames.length - 1 - frames.map(f => f.block).lastIndexOf(true);
+    let lineStart = true;
+    let forceBreak = false;
+    const newline = level => {
+      out = out.replace(/[ \t]+$/, '');
+      if (out && !out.endsWith('\n')) out += '\n';
+      if (out) out += '  '.repeat(Math.max(0, level));
+      lineStart = true;
+    };
+
+    for (let i = 0; i < N; i++) {
+      const t = toks[i];
+      let broke = false;
+      if (cls[i] === 'kw' && BREAK_KW.has(t.u) && nested() === 0 && out) {
+        const skip = (t.u === 'MATCH' && kw(i - 1, 'OPTIONAL')) || (t.u === 'DELETE' && kw(i - 1, 'DETACH'))
+          || ((t.u === 'CREATE' || t.u === 'MATCH') && kw(i - 1, 'ON'))
+          || (t.u === 'SET' && (kw(i - 1, 'CREATE') || kw(i - 1, 'MATCH')) && kw(i - 2, 'ON'))
+          || (t.u === 'WITH' && (kw(i - 1, 'STARTS') || kw(i - 1, 'ENDS')))
+          || (t.u === 'ALL' && kw(i - 1, 'UNION'));
+        if (!skip) { newline(depth + (t.u === 'ON' ? 1 : 0)); broke = true; }
+        if (!skip && t.u !== 'ON') frame().clause = t.u;
+      } else if (cls[i] === 'kw' && ['AND', 'OR', 'XOR'].includes(t.u) && nested() === 0 && frame().clause === 'WHERE') {
+        newline(depth + 1);
+        broke = true;
+      } else if (isP(t, '}') && braceKind[i] === 'block') {
+        frames.pop();
+        depth--;
+        newline(depth);
+        broke = true;
+      }
+      if (!broke && forceBreak) newline(depth);
+      forceBreak = false;
+
+      if (!lineStart && space(i) && !/[ \n]$/.test(out)) out += ' ';
+      if (t.t === 'obf') out += t.raw.replace(/ /g, '');
+      else out += cls[i] !== 'kw' ? t.raw : (['NULL', 'TRUE', 'FALSE'].includes(t.u) ? t.u.toLowerCase() : t.u);
+      lineStart = false;
+
+      if (t.t === 'p' && t.v.length === 1 && '([{'.includes(t.v)) {
+        if (braceKind[i] === 'block') { frames.push({ block: true, clause: null }); depth++; newline(depth); }
+        else frames.push({ block: false });
+      } else if (t.t === 'p' && t.v.length === 1 && ')]}'.includes(t.v) && braceKind[i] !== 'block') {
+        if (frames.length > 1 && !frames[frames.length - 1].block) frames.pop();
+      }
+      if (t.t === 'comment' && t.line) forceBreak = true;
+      if (isP(t, ';')) { out += '\n'; forceBreak = true; frame().clause = null; }
+    }
+    return out.replace(/[ \t]+$/gm, '').trim() + '\n';
+  }
+
   // ---------------------------------------------------------------- obfuscated literals
   // Query logs with obfuscated literals show every literal as a run of asterisks (******).
   // Replace each one with a value that fits its context, so the query parses and the sample data matches it.
   function deobfuscate(src) {
     const toks = tokenize(src);
     const runs = [];
-    for (let i = 0; i < toks.length; i++) {
-      if (!isP(toks[i], '*')) continue;
-      let j = i;
-      while (isP(toks[j + 1], '*') && toks[j + 1].pos === toks[j].pos + 1) j++;
-      if (j - i + 1 >= 3) runs.push([i, j]);
-      i = j;
-    }
+    toks.forEach((t, i) => { if (t.t === 'obf') runs.push([i, i]); });
     if (!runs.length) return { text: src, count: 0 };
 
     const labelsOf = new Map();
@@ -1466,7 +1699,7 @@ const ModelFromCypher = (() => {
     let out = '', last = 0;
     for (const [s, e] of runs) {
       out += src.slice(last, toks[s].pos) + literalFor(s, e);
-      last = toks[e].pos + 1;
+      last = toks[e].pos + toks[e].raw.length;
     }
     return { text: out + src.slice(last), count: runs.length };
   }
@@ -1492,7 +1725,7 @@ const ModelFromCypher = (() => {
     };
   }
 
-  return { tokenize, analyze, buildSample, describe, deobfuscate };
+  return { tokenize, analyze, buildSample, describe, deobfuscate, highlight, format };
 })();
 // ==MODEL-END==
 </script>
@@ -1621,10 +1854,36 @@ function renderModel(desc) {
   el.innerHTML = html;
 }
 
+// ---------------------------------------------------------------- query editor (highlight overlay)
+function renderHighlight() {
+  const ta = $('query'), pre = $('queryHl');
+  pre.innerHTML = MFC.highlight(ta.value);
+  pre.scrollTop = ta.scrollTop;
+  pre.scrollLeft = ta.scrollLeft;
+}
+
+// replaces the editor text through the browser's editing stack, so Ctrl/Cmd+Z can undo it
+function setQuery(text) {
+  const ta = $('query');
+  if (ta.value === text) return;
+  const active = document.activeElement;
+  ta.focus();
+  ta.select();
+  if (!document.execCommand('insertText', false, text)) ta.value = text;
+  ta.setSelectionRange(0, 0);
+  ta.scrollTop = 0;
+  if (active && active !== ta) active.focus();
+  renderHighlight();
+}
+
+function formatQuery() {
+  setQuery(MFC.format($('query').value));
+}
+
 // replaces obfuscated literals (******) in the editor, so what is shown is what gets parsed and run
 function deobfuscateEditor() {
   const d = MFC.deobfuscate($('query').value);
-  if (d.count) $('query').value = d.text;
+  if (d.count) setQuery(d.text);
   return d.count;
 }
 
@@ -1712,16 +1971,23 @@ function runQuery() {
     return;
   }
   const keep = $('keepWrites').checked;
+  // CALL { … } IN TRANSACTIONS only runs in an implicit transaction: run it auto-committed, then restore the sample graph
+  const toks = MFC.tokenize(query);
+  const inTx = toks.some((t, i) => t.u === 'IN' && (toks[i + 1]?.u === 'TRANSACTIONS' || (toks[i + 1]?.u === 'CONCURRENT' && toks[i + 2]?.u === 'TRANSACTIONS')));
   let envs = [];
   let thrown = null;
-  db.begin();
+  if (!inTx) db.begin();
   try {
     envs = db.executeScript(query, JSON.stringify(params)).map(s => JSON.parse(s));
   } catch (e) {
     thrown = e;
   } finally {
     const failed = thrown || envs.some(e => e.error);
-    try { if (keep && !failed) db.commit(); else db.rollback(); } catch { /* transaction already closed */ }
+    if (!inTx) { try { if (keep && !failed) db.commit(); else db.rollback(); } catch { /* transaction already closed */ } }
+  }
+  if (inTx && !keep) {
+    db.reset();
+    db.executeScript($('script').value, null);
   }
   if (keep) fetchGraph();
 
@@ -2002,7 +2268,7 @@ const exSel = $('examples');
 Object.keys(EXAMPLES).forEach(k => { const o = document.createElement('option'); o.value = k; o.textContent = k; exSel.append(o); });
 exSel.addEventListener('change', () => {
   if (!exSel.value) return;
-  $('query').value = EXAMPLES[exSel.value];
+  setQuery(EXAMPLES[exSel.value]);
   exSel.value = '';
   generate();
 });
@@ -2020,17 +2286,28 @@ $('keepWrites').addEventListener('change', () => { if ($('keepWrites').checked) 
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); }
   else if (e.key === 'Enter' && e.shiftKey && (document.activeElement === $('query') || document.activeElement === $('params'))) { e.preventDefault(); runQuery(); }
+  else if ((e.key === 'f' || e.key === 'F') && e.shiftKey && (e.metaKey || e.ctrlKey)) { e.preventDefault(); formatQuery(); }
 });
 $('query').addEventListener('keydown', e => {
   if (e.key === 'Tab') {
     e.preventDefault();
-    const ta = e.target, s = ta.selectionStart;
-    ta.setRangeText('  ', s, ta.selectionEnd, 'end');
+    if (!document.execCommand('insertText', false, '  ')) {
+      const ta = e.target;
+      ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end');
+      renderHighlight();
+    }
   }
 });
+$('query').addEventListener('input', renderHighlight);
+$('query').addEventListener('scroll', () => {
+  $('queryHl').scrollTop = $('query').scrollTop;
+  $('queryHl').scrollLeft = $('query').scrollLeft;
+});
+$('formatBtn').addEventListener('click', formatQuery);
 
 const hashQuery = location.hash.startsWith('#q=') ? decodeURIComponent(location.hash.slice(3)) : null;
 $('query').value = hashQuery || localStorage.getItem('mfc.query') || EXAMPLES['Movies — actors & directors'];
+renderHighlight();
 $('copies').value = localStorage.getItem('mfc.copies') || '3';
 $('layout').value = localStorage.getItem('mfc.layout') || 'forceDirected';
 showTab('model');
