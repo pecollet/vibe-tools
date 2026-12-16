@@ -81,6 +81,7 @@ Generate a synthetic Neo4j graph that reproduces the shape of a source graph (la
 Paste a Cypher query and get a small sample graph it can run against, drawn with the Neo4j Visualization Library (NVL) — all in the browser, using the [Relate](https://relatedb.ai) embedded graph database compiled to WebAssembly.
 - Parses the query's graph patterns (node/relationship patterns, label & type expressions, variable-length and quantified paths, `EXISTS {}` / pattern predicates, `UNION`, `CALL {}`) and its `WHERE` predicates
 - Instantiates N copies of the patterns with property values chosen to satisfy the predicates (equality, ranges, `IN`, `STARTS WITH`/`ENDS WITH`/`CONTAINS`, simple regexes, `IS NULL`, `a.x = b.y` joins, temporal bounds) and fills in the query parameters accordingly
+- Optionally adds negative copies: near misses that each break one thing the query requires (a predicate, a join, a relationship's presence, direction or type, or a label), so they should not match
 - Runs the query against the sample graph (writes rolled back unless "Keep query writes" is ticked), shows the results and highlights the returned nodes/relationships in the graph
 - The generated `CREATE` script and the parameters are editable, so you can tweak the data and re-run; the query is kept in the URL for sharing
 

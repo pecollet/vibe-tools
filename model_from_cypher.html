@@ -209,6 +209,9 @@
     .model .note { color: var(--muted); font-family: inherit; font-size: 11.5px; }
     .warn { color: var(--warn); font-size: 12px; padding: 2px 0; }
     .note-info { color: var(--accent2); font-size: 12px; padding: 2px 0; }
+    [hidden] { display: none !important; }
+    #model li.neg { color: var(--muted); }
+    #model li.neg b { color: var(--text); font-weight: 600; }
 
     .msg { padding: 8px 12px; font-size: 12px; color: var(--muted); }
     .msg.error { color: var(--danger); white-space: pre-wrap; font-family: var(--mono); }
@@ -245,6 +248,18 @@
     .chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: #1d2433; }
     .chip.rel { border-radius: 4px; background: #e7ebf3; }
     .chip .n { font-weight: 400; opacity: .7; }
+    .chip.neg { background: #fbe9e7; color: #a8322b; }
+    .chip.neg img { width: 12px; height: 12px; }
+    .var-badge-wrap { position: relative; width: 100%; height: 100%; pointer-events: none; }
+    .var-badge {
+      display: inline-block; padding: 0 5px; border-radius: 4px; background: #1d2433; color: #fff;
+      font: 600 10px/15px var(--mono); white-space: nowrap;
+    }
+    .var-badge-wrap .var-badge { position: absolute; left: 50%; bottom: 100%; transform: translate(-50%, -2px); }
+    #inspector .origin { margin: 0 0 6px; color: #3b4660; }
+    #inspector .origin.neg { color: #a8322b; }
+    #graphBar .neg-hits { color: #c0392b; font-weight: 600; }
+    #graphBar label { display: inline-flex; align-items: center; gap: 4px; color: #3b4660; }
 
     #inspector { top: 10px; right: 10px; width: 300px; max-height: calc(100% - 70px); overflow: auto; padding: 10px 12px; display: none; }
     #inspector .head { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
@@ -278,6 +293,12 @@
     </label>
     <label class="pill" title="How many independent copies of the query pattern to instantiate">Copies
       <input type="number" id="copies" min="1" max="10" value="3" />
+    </label>
+    <label class="pill check" title="Also create near-miss copies that each break one pattern or condition of the query, so they should not match">
+      <input type="checkbox" id="negEnabled" /> Negative examples
+    </label>
+    <label class="pill" id="negCopiesWrap" hidden title="How many negative copies to instantiate; each one breaks a different part of the query">Negative copies
+      <input type="number" id="negCopies" min="1" max="10" value="2" />
     </label>
     <label class="pill check" title="Commit the writes performed by your query (MERGE/CREATE/SET…) instead of rolling them back">
       <input type="checkbox" id="keepWrites" /> Keep query writes
@@ -333,7 +354,11 @@
       <div class="overlay" id="graphBar">
         <span class="stat" id="graphStats">No graph</span>
         <span class="hl" id="hlStats"></span>
+        <span class="neg-hits" id="negHits" title="Negative copies are built so the query should not match them"></span>
         <span class="spacer"></span>
+        <label title="Show the query's variable names on the elements they were instantiated from">
+          <input type="checkbox" id="showVars" checked /> Variables
+        </label>
         <label>Layout
           <select id="layout">
             <option value="forceDirected">Force directed</option>
@@ -495,7 +520,7 @@ const ModelFromCypher = (() => {
 
     let nextIdx = 0;
     function newNode(v, phantom, origin) {
-      const el = { kind: 'node', idx: nextIdx++, var: v, alts: [[]], props: new Map(), phantom, origin };
+      const el = { kind: 'node', idx: nextIdx++, var: v, alts: [[]], props: new Map(), phantom, origin, scope };
       model.nodes.push(el);
       if (v) scopes[scope].set(v, el);
       return el;
@@ -757,9 +782,11 @@ const ModelFromCypher = (() => {
       if (phantom) return el;
       el.phantom = false;
       if (origin !== 'create') el.origin = 'match';
+      const filter = filteringNow();
+      if (filter) el.filtering = true;
       if (info.hasLabel) el.alts = crossAlts(el.alts, info.alts);
       for (const { key, val } of info.props) {
-        propEntry(el, key).cons.push({ op: '=', val });
+        propEntry(el, key).cons.push({ op: '=', val, filter });
         if (val?.kind === 'param') noteParam(val.name, key);
       }
       return el;
@@ -773,13 +800,14 @@ const ModelFromCypher = (() => {
       const [from, to] = info.dir === 'in' ? [b, a] : [a, b];
       const el = {
         kind: 'rel', idx: nextIdx++, var: info.var, alts: info.alts, hasType: info.hasType,
-        from, to, dir: info.dir, varLen: info.varLen, min: info.min, max: info.max, props: new Map(), phantom, origin,
+        from, to, dir: info.dir, varLen: info.varLen, min: info.min, max: info.max, props: new Map(), phantom, origin, scope,
       };
       model.rels.push(el);
       if (info.var) scopes[scope].set(info.var, el);
       if (!phantom) {
+        el.filtering = filteringNow();
         for (const { key, val } of info.props) {
-          propEntry(el, key).cons.push({ op: '=', val });
+          propEntry(el, key).cons.push({ op: '=', val, filter: el.filtering });
           if (val?.kind === 'param') noteParam(val.name, key);
         }
       }
@@ -799,12 +827,45 @@ const ModelFromCypher = (() => {
 
     // ---------------------------------------------------------------- pass 1: patterns
     let clause = null;
+    let optionalClause = false; // inside OPTIONAL MATCH (and its WHERE)
     let neg = false;
     let lastNode = null;
     const braceStack = [];
+    const optAt = new Array(N).fill(false);
+    // whether a pattern / predicate registered now removes rows when it does not match
+    let quiet = false; // inside a subquery that never removes outer rows
+    const filteringNow = () => !neg && !optionalClause && !quiet && ['MATCH', 'SUBQ', 'WHERE'].includes(clause);
 
     function mark(from, to) {
-      for (let k = from; k < to && k < N; k++) { clauseAt[k] = clause; scopeAt[k] = scope; negAt[k] = neg; }
+      for (let k = from; k < to && k < N; k++) { clauseAt[k] = clause; scopeAt[k] = scope; negAt[k] = neg; optAt[k] = optionalClause || quiet; }
+    }
+
+    const AGG_FN = new Set(['COUNT', 'COLLECT', 'SUM', 'AVG', 'MIN', 'MAX', 'STDEV', 'STDEVP', 'PERCENTILECONT', 'PERCENTILEDISC']);
+    // can a subquery opened at `open` drop outer rows? unit and aggregate-only CALLs always yield a row
+    function subqueryFilters(open, kind, isCall) {
+      if (!isCall) return kind === 'EXISTS' || clause === 'WHERE';
+      const callAt = isKw(toks[open - 1], 'CALL') ? open - 1 : matchOf[open - 1] - 1;
+      if (isKw(toks[callAt - 1], 'OPTIONAL')) return false;
+      const close = matchOf[open] ?? N;
+      let ret = -1;
+      for (let k = open + 1; k < close; k++) {
+        if (matchOf[k] != null && matchOf[k] > k) { k = matchOf[k]; continue; }
+        if (isKw(toks[k], 'RETURN')) ret = k;
+      }
+      if (ret < 0) return false;
+      let item = true;
+      for (let k = ret + 1; k < close; k++) {
+        if (item) {
+          const t = toks[k];
+          if (isKw(t, 'DISTINCT')) continue;
+          if (!(t.t === 'id' && AGG_FN.has(t.u) && isP(toks[k + 1], '('))) return true;
+          item = false;
+        }
+        if (matchOf[k] != null && matchOf[k] > k) { k = matchOf[k]; continue; }
+        if (isP(toks[k], ',')) item = true;
+        else if (isKw(toks[k], 'ORDER') || isKw(toks[k], 'SKIP') || isKw(toks[k], 'LIMIT')) break;
+      }
+      return false;
     }
 
     // juxtaposed nodes around a parenthesised path pattern denote the same node: (a)((x)-->(y)){1,3}(b) → a≡x, y≡b
@@ -813,6 +874,7 @@ const ModelFromCypher = (() => {
       keep.alts = crossAlts(keep.alts, drop.alts);
       for (const [p, e] of drop.props) propEntry(keep, p).cons.push(...e.cons);
       keep.phantom = keep.phantom && drop.phantom;
+      keep.filtering = keep.filtering || drop.filtering;
       if (drop.origin === 'match') keep.origin = 'match';
       if (!keep.var) keep.var = drop.var;
       for (const r of model.rels) { if (r.from === drop) r.from = keep; if (r.to === drop) r.to = keep; }
@@ -857,8 +919,11 @@ const ModelFromCypher = (() => {
           scopes.push(new Map());
           scope = scopes.length - 1;
           clause = null;
+          optionalClause = false;
           lastNode = null;
         } else if (CLAUSE_KW.has(t.u)) {
+          if (t.u === 'MATCH' && isKw(toks[i - 1], 'OPTIONAL')) optionalClause = true;
+          else if (t.u !== 'WHERE') optionalClause = false;
           if (!(t.u === 'CREATE' && isKw(toks[i - 1], 'ON'))) clause = t.u;
           else clause = 'SET';
           if (t.u === 'MATCH' && isKw(toks[i - 1], 'ON')) clause = 'SET';
@@ -872,10 +937,11 @@ const ModelFromCypher = (() => {
         const p = toks[i - 1];
         let subq = p && p.t === 'id' && !p.q && ['EXISTS', 'COUNT', 'COLLECT', 'CALL'].includes(p.u);
         if (!subq && isP(p, ')') && matchOf[i - 1] != null && isKw(toks[matchOf[i - 1] - 1], 'CALL')) subq = 'CALL';
-        braceStack.push({ clause, neg, quant: !subq && isP(p, ')') });
+        braceStack.push({ clause, neg, quiet, optionalClause, quant: !subq && isP(p, ')') });
         if (subq) {
           const isCall = subq === 'CALL' || p.u === 'CALL';
           if (!isCall && isKw(toks[i - 2], 'NOT')) neg = true;
+          if (!subqueryFilters(i, p.u, isCall)) quiet = true;
           clause = isCall ? null : 'SUBQ';
         }
         i++;
@@ -883,7 +949,7 @@ const ModelFromCypher = (() => {
       }
       if (isP(t, '}')) {
         const s = braceStack.pop();
-        if (s) { clause = s.clause; neg = s.neg; }
+        if (s) { clause = s.clause; neg = s.neg; quiet = s.quiet; optionalClause = s.optionalClause; }
         i++;
         continue;
       }
@@ -997,22 +1063,23 @@ const ModelFromCypher = (() => {
       if (negAt[k] || el.phantom) continue;
 
       const negated = isKw(toks[k - 1], 'NOT');
+      const filter = ['WHERE', 'MATCH', 'SUBQ'].includes(cl) && !optAt[k];
       let op = parseOp(after);
       if (op) {
         let opName = op.op;
         if (negated) { opName = NEGATE[opName]; if (!opName) continue; }
-        if (op.unary) { entry.cons.push({ op: opName }); continue; }
+        if (op.unary) { entry.cons.push({ op: opName, filter }); continue; }
         const vEnd = operandEnd(op.end);
         const val = valueFromRange(op.end, vEnd);
         if (!val) continue;
         if (val.kind === 'prop') {
           const other = elAt(val.v, val.at);
-          if (other && opName === '=') model.joins.push({ a: { el, prop }, b: { el: other, prop: val.p } });
+          if (other && opName === '=') model.joins.push({ a: { el, prop }, b: { el: other, prop: val.p }, filter });
           if (other) propEntry(other, val.p);
           continue;
         }
         if (val.kind === 'param') noteParam(val.name, prop);
-        entry.cons.push({ op: opName, val });
+        entry.cons.push({ op: opName, val, filter });
         continue;
       }
       // reversed comparison: 30 < n.age, 'x' IN n.tags
@@ -1022,8 +1089,8 @@ const ModelFromCypher = (() => {
         if (lt && (lt.t === 'str' || lt.t === 'num' || lt.t === 'param' || isKw(lt, 'TRUE') || isKw(lt, 'FALSE'))) {
           const val = valueFromRange(k - 2, k - 1);
           if (val.kind === 'param') noteParam(val.name, prop);
-          if (isKw(opT, 'IN')) entry.cons.push({ op: 'HAS', val });
-          else entry.cons.push({ op: FLIP[opT.v === '!=' ? '<>' : opT.v], val });
+          if (isKw(opT, 'IN')) entry.cons.push({ op: 'HAS', val, filter });
+          else entry.cons.push({ op: FLIP[opT.v === '!=' ? '<>' : opT.v], val, filter });
         }
       }
     }
@@ -1299,8 +1366,54 @@ const ModelFromCypher = (() => {
   function name_in(obj, k) { return Object.prototype.hasOwnProperty.call(obj, k); }
 
   // ---------------------------------------------------------------- sample graph
-  function buildSample(model, copies) {
+  // a value that fails one constraint, or null when none can be derived
+  function violation(c, params) {
+    const val = c.val;
+    const pv = !val ? undefined : val.kind === 'param' ? params[val.name] : val.js;
+    const isNum = typeof pv === 'number', isStr = typeof pv === 'string';
+    const temporal = val?.kind === 'expr' && val.temporal;
+    switch (c.op) {
+      case '=':
+        if (temporal) return { cy: `${val.cy} + duration({days: 400})` };
+        if (val?.kind === 'expr') return null;
+        if (isNum) return lit(pv + 1000);
+        if (typeof pv === 'boolean') return lit(!pv);
+        if (isStr) return lit(pv + '_other');
+        if (Array.isArray(pv)) return lit([...pv, 'other']);
+        return null;
+      case '<>':
+        if (val.kind === 'expr') return { cy: val.cy };
+        return pv === undefined || pv === null ? null : lit(pv);
+      case 'IN':
+        if (!Array.isArray(pv)) return null;
+        return lit(pv.length && pv.every(x => typeof x === 'number') ? Math.max(...pv) + 1000 : 'not_in_list');
+      case '>': case '>=':
+        if (temporal) return { cy: `${val.cy} - duration({days: 30})` };
+        if (isNum) return lit(pv - 10);
+        return isStr && pv ? lit('') : null;
+      case '<': case '<=':
+        if (temporal) return { cy: `${val.cy} + duration({days: 30})` };
+        if (isNum) return lit(pv + 10);
+        return isStr ? lit(pv + 'zzz') : null;
+      case 'STARTS WITH': return isStr && pv ? lit('~' + pv) : null;
+      case 'ENDS WITH': return isStr && pv ? lit(pv + '~') : null;
+      case 'CONTAINS': return isStr && pv ? lit(pv.length > 1 ? pv[0] + '~' + pv.slice(1) : '~') : null;
+      case '=~': {
+        if (!isStr) return null;
+        try { if (new RegExp('^(?:' + pv + ')$').test('~no match~')) return null; } catch { /* not a JS-compatible regex */ }
+        return lit('~no match~');
+      }
+      case 'IS NOT NULL': return { omit: true };
+      case 'IS NULL': return lit('present');
+      case 'HAS': return lit(['other']);
+    }
+    return null;
+  }
+
+  function buildSample(model, copies, negCopies = 0) {
     copies = Math.max(1, Math.min(20, copies | 0 || 1));
+    negCopies = Math.max(0, Math.min(20, negCopies | 0));
+    const total = copies + negCopies;
     const params = {};
     const nodes = model.nodes.filter(n => !n.phantom && n.origin !== 'create');
     const nodeSet = new Set(nodes);
@@ -1328,7 +1441,7 @@ const ModelFromCypher = (() => {
     for (const [rep, keys] of groups) {
       const m0 = members.get(rep);
       const cons = keys.flatMap(k => members.get(k).el.props.get(members.get(k).prop).cons);
-      const vals = resolveValues(m0.el, m0.prop, cons, copies, params);
+      const vals = resolveValues(m0.el, m0.prop, cons, total, params);
       for (const k of keys) values.set(k, vals);
     }
 
@@ -1352,46 +1465,133 @@ const ModelFromCypher = (() => {
     };
     const names = new Map(elems.map(el => [el, baseName(el)]));
 
-    const propsCy = (el, c) => {
-      const parts = [];
-      for (const p of el.props.keys()) {
-        const v = values.get(keyOf(el, p))?.[c];
-        if (v && v.cy !== 'null') parts.push(`${cyId(p)}: ${v.cy}`);
-      }
-      return parts.length ? ' {' + parts.join(', ') + '}' : '';
-    };
     const labelCy = labels => labels.map(l => ':' + cyId(l)).join('');
     const sameLabels = (a, b, c) => JSON.stringify([...labelsFor(a, c)].sort()) === JSON.stringify([...labelsFor(b, c)].sort());
 
-    const lines = [`// Sample graph instantiated from the query's patterns (${copies} cop${copies === 1 ? 'y' : 'ies'})`];
-    let nodeCount = 0, relCount = 0;
-    for (let c = 0; c < copies; c++) {
+    // ---- negative examples: each breaks exactly one thing the query needs
+    const refOf = el => el.var || (el.kind === 'node' ? `(${labelCy(labelsFor(el, 0))})` : `[:${relTypeFor(el, 0)}]`);
+    const consText = (el, prop, c) => `${refOf(el)}.${prop} ${c.op}${c.val ? ' ' + (c.val.kind === 'param' ? '$' + c.val.name : c.val.cy) : ''}`;
+    const mutations = [];
+    const elemSet = new Set(elems);
+    for (const el of elems) {
+      if (!el.filtering) continue;
+      for (const [prop, e] of el.props) {
+        for (const c of e.cons) {
+          if (!c.filter) continue;
+          const value = violation(c, params);
+          if (!value) continue;
+          mutations.push({ kind: 'prop', el, prop, value, desc: `${refOf(el)}.${prop} breaks ${consText(el, prop, c)}` });
+          break;
+        }
+      }
+    }
+    for (const j of model.joins) {
+      if (j.filter && elemSet.has(j.a.el) && elemSet.has(j.b.el)) {
+        mutations.push({ kind: 'join', el: j.b.el, prop: j.b.prop, desc: `${refOf(j.b.el)}.${j.b.prop} differs from ${refOf(j.a.el)}.${j.a.prop}` });
+      }
+    }
+    for (const r of rels) {
+      if (!r.filtering || (r.varLen && r.min === 0)) continue;
+      const pat = `${refOf(r.from)}-[:${relTypeFor(r, 0)}]->${refOf(r.to)}`;
+      mutations.push({ kind: 'drop', rel: r, desc: `missing relationship ${pat}` });
+      if (r.dir !== 'none' && !sameLabels(r.from, r.to, 0)) mutations.push({ kind: 'reverse', rel: r, desc: `reversed relationship ${pat}` });
+      if (r.hasType) mutations.push({ kind: 'type', rel: r, desc: `:NOT_${relTypeFor(r, 0)} instead of :${relTypeFor(r, 0)} in ${pat}` });
+    }
+    for (const n of nodes) {
+      const labels = labelsFor(n, 0);
+      if (n.filtering && labels.length) mutations.push({ kind: 'label', el: n, desc: `${refOf(n)} labelled ${labelCy(labels.map(l => 'Not' + l))} instead of ${labelCy(labels)}` });
+    }
+    // UNION branches match independently: a negative copy must break one thing in every branch
+    const scopeOf = m => (m.el || m.rel).scope;
+    const scopeIds = [...new Set(elems.map(el => el.scope))];
+    const byScope = scopeIds.map(s => mutations.filter(m => scopeOf(m) === s));
+    const warnings = [];
+    let negatives = [];
+    if (negCopies) {
+      if (byScope.some(ms => !ms.length)) {
+        warnings.push(mutations.length
+          ? 'A UNION branch has no filtering pattern or condition to break, so no negative copies were generated.'
+          : 'No filtering pattern or condition found to break, so no negative copies were generated.');
+      } else {
+        negatives = [...Array(negCopies).keys()].map(k => {
+          const ms = byScope.map(list => list[k % list.length]);
+          return { copy: k + 1, ms, desc: ms.map(m => m.desc).join('; ') };
+        });
+      }
+    }
+
+    const mutated = (ms, el, p, c) => {
+      const m = ms?.find(x => x.el === el && x.prop === p && (x.kind === 'prop' || x.kind === 'join'));
+      if (!m) return undefined;
+      if (m.kind === 'prop') return m.value;
+      const base = values.get(keyOf(el, p))?.[c];
+      if (!base || base.js === undefined) return { cy: `'${p}_mismatch'` };
+      return typeof base.js === 'number' ? lit(base.js + 1000) : lit(String(base.js) + '_mismatch');
+    };
+    const propsCy = (el, c, ms) => {
       const parts = [];
-      const nv = el => `${names.get(el)}_${c + 1}`;
-      for (const n of nodes) { parts.push(`(${nv(n)}${labelCy(labelsFor(n, c))}${propsCy(n, c)})`); nodeCount++; }
+      for (const p of el.props.keys()) {
+        const v = mutated(ms, el, p, c) ?? values.get(keyOf(el, p))?.[c];
+        if (v && !v.omit && v.cy !== 'null') parts.push(`${cyId(p)}: ${v.cy}`);
+      }
+      return parts.length ? ' {' + parts.join(', ') + '}' : '';
+    };
+
+    const lines = [`// Sample graph instantiated from the query's patterns (${copies} cop${copies === 1 ? 'y' : 'ies'}` +
+      (negatives.length ? `, plus ${negatives.length} negative cop${negatives.length === 1 ? 'y' : 'ies'} that should not match` : '') + ')'];
+    let nodeCount = 0, relCount = 0;
+    // script variable -> { var: query variable or null, neg: negative copy number or 0 }
+    const bindings = {};
+    const emitCopy = (c, tag, ms = [], neg = 0) => {
+      const parts = [];
+      const bind = (name, el) => { bindings[name] = { var: el?.var || null, neg }; return name; };
+      const nv = el => bind(`${names.get(el)}_${tag}`, el);
+      const has = (kind, key, el) => ms.some(m => m.kind === kind && m[key] === el);
+      for (const n of nodes) {
+        let labels = labelsFor(n, c);
+        if (has('label', 'el', n)) labels = labels.map(l => 'Not' + l);
+        parts.push(`(${nv(n)}${labelCy(labels)}${propsCy(n, c, ms)})`);
+        nodeCount++;
+      }
       for (const r of rels) {
-        const type = cyId(relTypeFor(r, c));
-        const props = propsCy(r, c);
+        if (has('drop', 'rel', r)) continue;
+        const type = cyId((has('type', 'rel', r) ? 'NOT_' : '') + relTypeFor(r, c));
+        const props = propsCy(r, c, ms);
         const hops = r.varLen ? Math.max(1, Math.min(Math.max(r.min, 2), r.max)) : 1;
-        let prev = nv(r.from);
+        const [start, end] = has('reverse', 'rel', r) ? [r.to, r.from] : [r.from, r.to];
+        let prev = nv(start);
         for (let h = 1; h <= hops; h++) {
-          let next = nv(r.to);
+          let next = nv(end);
           if (h < hops) {
-            next = `${names.get(r)}_hop${h}_${c + 1}`;
+            next = bind(`${names.get(r)}_hop${h}_${tag}`, null);
             const lbl = sameLabels(r.from, r.to, c) ? labelCy(labelsFor(r.from, c)) : '';
             parts.push(`(${next}${lbl})`);
             nodeCount++;
           }
-          parts.push(`(${prev})-[:${type}${props}]->(${next})`);
+          const rv = bind(hops > 1 ? `${names.get(r)}_h${h}_${tag}` : `${names.get(r)}_${tag}`, r);
+          parts.push(`(${prev})-[${rv}:${type}${props}]->(${next})`);
           relCount++;
           prev = next;
         }
       }
+      return parts;
+    };
+    for (let c = 0; c < copies; c++) {
+      const parts = emitCopy(c, String(c + 1));
       if (!parts.length) continue;
       lines.push(`// copy ${c + 1}`);
       lines.push('CREATE ' + parts.join(',\n       ') + ';');
     }
-    return { script: lines.join('\n'), params, nodeCount, relCount };
+    for (const ng of negatives) {
+      const parts = emitCopy(copies + ng.copy - 1, 'neg' + ng.copy, ng.ms, ng.copy);
+      if (!parts.length) continue;
+      lines.push(`// negative copy ${ng.copy}: ${ng.desc}`);
+      lines.push('CREATE ' + parts.join(',\n       ') + ';');
+    }
+    return {
+      script: lines.join('\n'), params, nodeCount, relCount, warnings, bindings,
+      negatives: negatives.map(n => ({ copy: n.copy, desc: n.desc })),
+    };
   }
 
   // ---------------------------------------------------------------- syntax highlighting & pretty printing
@@ -1784,6 +1984,8 @@ let nvl = null, handlers = [];
 let graph = { nodes: new Map(), rels: new Map() };
 let highlight = null; // { nodes:Set, rels:Set }
 let fitPending = false;
+let sampleInfo = { bindings: {}, negatives: [] }; // from the last generated sample script
+let origins = { nodes: new Map(), rels: new Map() }; // element id -> { name, var, neg } of the script variable that created it
 
 // ---------------------------------------------------------------- status & tabs
 function setStatus(text, cls = '') {
@@ -1850,6 +2052,11 @@ function renderModel(desc) {
     html += `<li class="${r.phantom ? 'phantom' : ''}">${shortNode(r.from)}${arrow}${shortNode(r.to)}${r.phantom ? ' <span class="note">— negated pattern, not instantiated</span>' : ''}</li>`;
   });
   html += '</ul>';
+  if (desc.negatives?.length) {
+    html += `<h3>Negative copies (${desc.negatives.length}) — should not match</h3><ul>`;
+    desc.negatives.forEach(n => { html += `<li class="neg"><b>neg${n.copy}</b>: ${esc(n.desc)}</li>`; });
+    html += '</ul>';
+  }
   if (desc.created) html += `<div class="note">${desc.created} element(s) created by the query itself (CREATE) are not part of the sample graph.</div>`;
   el.innerHTML = html;
 }
@@ -1906,18 +2113,56 @@ async function generate() {
   }
   const desc = MFC.describe(model);
   if (replaced) desc.notes = [`Replaced ${replaced} obfuscated literal${replaced === 1 ? '' : 's'} (******) with sample values.`];
+  const negCopies = $('negEnabled').checked ? Math.max(1, Math.min(10, parseInt($('negCopies').value, 10) || 1)) : 0;
+  const sample = MFC.buildSample(model, copies, negCopies);
+  desc.warnings.push(...sample.warnings);
+  desc.negatives = sample.negatives;
   renderModel(desc);
-  const sample = MFC.buildSample(model, copies);
+  sampleInfo = { bindings: sample.bindings, negatives: sample.negatives };
   $('script').value = sample.script;
   $('params').value = JSON.stringify(sample.params, null, 2);
   if (!loadScript(sample.script)) return;
   runQuery();
 }
 
+// runs the sample script one statement at a time, recording which script variable created each element
+function runScript(script) {
+  origins = { nodes: new Map(), rels: new Map() };
+  const stmts = [];
+  let start = 0;
+  for (const t of MFC.tokenize(script)) {
+    if (t.t === 'p' && t.v === ';') { stmts.push(script.slice(start, t.pos)); start = t.pos + 1; }
+  }
+  stmts.push(script.slice(start));
+  const OTHER_CLAUSES = new Set(['MATCH', 'MERGE', 'WITH', 'RETURN', 'UNWIND', 'SET', 'DELETE', 'REMOVE', 'CALL', 'FOREACH', 'LOAD', 'FINISH', 'UNION']);
+  const originOf = name => {
+    const b = sampleInfo.bindings[name];
+    if (b) return { name, ...b };
+    const m = /_neg(\d+)$/.exec(name);
+    return { name, var: null, neg: m ? Number(m[1]) : 0 };
+  };
+  const envs = [];
+  for (const s of stmts) {
+    const toks = MFC.tokenize(s);
+    if (!toks.length) continue;
+    const plainCreate = toks[0].u === 'CREATE' && !toks.some(t => t.t === 'id' && !t.q && OTHER_CLAUSES.has(t.u));
+    const env = JSON.parse(db.execute(plainCreate ? s + '\nRETURN *' : s, null));
+    envs.push(env);
+    if (env.error) break;
+    if (!plainCreate) continue;
+    const row = env.rows?.[0] || {};
+    for (const [name, v] of Object.entries(row)) {
+      if (v?.kind === 'node') origins.nodes.set(v.id, originOf(name));
+      else if (v?.kind === 'relationship') origins.rels.set(v.id, originOf(name));
+    }
+  }
+  return envs;
+}
+
 function loadScript(script) {
   db.reset();
   labelColors.clear();
-  const envs = db.executeScript(script, null).map(s => JSON.parse(s));
+  const envs = runScript(script);
   const failed = envs.find(e => e.error);
   if (failed) {
     $('scriptMsg').className = 'msg error';
@@ -1987,7 +2232,7 @@ function runQuery() {
   }
   if (inTx && !keep) {
     db.reset();
-    db.executeScript($('script').value, null);
+    runScript($('script').value);
   }
   if (keep) fetchGraph();
 
@@ -2059,27 +2304,54 @@ function nodeCaption(n) {
   return txt.length > 22 ? txt.slice(0, 20) + '…' : txt;
 }
 
+const NEG_ICON = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#fff" stroke="#d6453d" stroke-width="3"/>' +
+  '<path d="M5 19 19 5" stroke="#d6453d" stroke-width="3"/></svg>');
+const NEG_REL_COLOR = '#e28a84';
+// pale variant of a label colour for negative-copy nodes
+function paler(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const mix = c => Math.round(c + (255 - c) * 0.6).toString(16).padStart(2, '0');
+  return '#' + mix(n >> 16) + mix((n >> 8) & 255) + mix(n & 255);
+}
+const showVars = () => $('showVars').checked;
+function varBadge(v) {
+  const el = document.createElement('div');
+  el.className = 'var-badge-wrap';
+  el.innerHTML = `<span class="var-badge">${esc(v)}</span>`;
+  return el;
+}
+
 function toNvl() {
   const hn = highlight?.nodes, hr = highlight?.rels;
-  const nodes = [...graph.nodes.values()].map(n => ({
-    id: 'n' + n.id,
-    caption: nodeCaption(n),
-    color: colorFor(n.labels[0]),
-    size: 28,
-    selected: !!hn && hn.has(n.id),
-    disabled: !!hn && !hn.has(n.id),
-  }));
-  const rels = [...graph.rels.values()].map(r => ({
-    id: 'r' + r.id,
-    from: 'n' + r.start_node,
-    to: 'n' + r.end_node,
-    type: r.type,
-    caption: r.type,
-    color: '#8592a8',
-    width: 1.5,
-    selected: !!hr && hr.has(r.id),
-    disabled: !!hn && !hr.has(r.id) && !(hn.has(r.start_node) && hn.has(r.end_node)),
-  }));
+  const nodes = [...graph.nodes.values()].map(n => {
+    const o = origins.nodes.get(n.id);
+    const base = colorFor(n.labels[0]);
+    return {
+      id: 'n' + n.id,
+      caption: nodeCaption(n),
+      color: o?.neg ? paler(base) : base,
+      size: o?.neg ? 24 : 28,
+      selected: !!hn && hn.has(n.id),
+      disabled: !!hn && !hn.has(n.id),
+      ...(o?.neg ? { overlayIcon: { url: NEG_ICON, position: [0.75, -0.75], size: 0.45 } } : {}),
+      ...(o?.var && showVars() ? { html: varBadge(o.var) } : {}),
+    };
+  });
+  const rels = [...graph.rels.values()].map(r => {
+    const o = origins.rels.get(r.id);
+    return {
+      id: 'r' + r.id,
+      from: 'n' + r.start_node,
+      to: 'n' + r.end_node,
+      type: r.type,
+      caption: o?.var && showVars() ? `${o.var}:${r.type}` : r.type,
+      color: o?.neg ? NEG_REL_COLOR : '#8592a8',
+      width: 1.5,
+      selected: !!hr && hr.has(r.id),
+      disabled: !!hn && !hr.has(r.id) && !(hn.has(r.start_node) && hn.has(r.end_node)),
+    };
+  });
   return { nodes, rels };
 }
 
@@ -2154,6 +2426,8 @@ function updateStats() {
   $('hlStats').textContent = highlight
     ? `Query result: ${[...highlight.nodes].filter(id => graph.nodes.has(id)).length} nodes, ${[...highlight.rels].filter(id => graph.rels.has(id)).length} relationships highlighted`
     : '';
+  const negHits = highlight ? [...highlight.nodes].filter(id => origins.nodes.get(id)?.neg).length : 0;
+  $('negHits').textContent = negHits ? `⚠ ${negHits} negative-copy node${negHits === 1 ? '' : 's'} matched` : '';
   $('clearHl').style.display = highlight ? '' : 'none';
 }
 
@@ -2166,6 +2440,11 @@ function renderLegend() {
   let html = '<div class="row">';
   lc.forEach((c, l) => { html += `<span class="chip" style="background:${colorFor(l === '(no label)' ? '' : l)}">${esc(l)} <span class="n">${c}</span></span>`; });
   html += '</div>';
+  const negCount = new Set([...origins.nodes.values()].filter(o => o.neg).map(o => o.neg)).size;
+  if (negCount) {
+    html += `<div class="row"><span class="chip neg" title="Pale nodes marked ⊘ and red relationships belong to negative copies, which should not match the query">` +
+      `<img src="${NEG_ICON}" alt="" /> negative cop${negCount === 1 ? 'y' : 'ies'} <span class="n">${negCount}</span></span></div>`;
+  }
   if (tc.size) {
     html += '<div class="row">';
     tc.forEach((c, t) => { html += `<span class="chip rel">${esc(t)} <span class="n">${c}</span></span>`; });
@@ -2188,7 +2467,14 @@ function inspect(kind, nvlId) {
     head = `<span class="chip rel">${esc(el.type)}</span><span style="color:#5b6680">${esc(from ? nodeCaption(from) : el.start_node)} → ${esc(to ? nodeCaption(to) : el.end_node)}</span>`;
   }
   const rows = Object.entries(el.properties || {}).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(typeof v === 'string' ? v : JSON.stringify(v))}</td></tr>`).join('');
-  box.innerHTML = `<div class="head">${head}<span class="close" title="Close">✕</span></div>
+  const o = (kind === 'node' ? origins.nodes : origins.rels).get(id);
+  let originHtml = '';
+  if (o?.var) originHtml += `<div class="origin">Query variable <span class="var-badge">${esc(o.var)}</span></div>`;
+  if (o?.neg) {
+    const desc = sampleInfo.negatives.find(n => n.copy === o.neg)?.desc;
+    originHtml += `<div class="origin neg">Negative copy ${o.neg}${desc ? ': ' + esc(desc) : ''}</div>`;
+  }
+  box.innerHTML = `<div class="head">${head}<span class="close" title="Close">✕</span></div>${originHtml}
     <table><tr><td>&lt;id&gt;</td><td>${el.id}</td></tr>${rows}</table>`;
   box.querySelector('.close').onclick = () => { box.style.display = 'none'; };
   box.style.display = 'block';
@@ -2282,6 +2568,19 @@ $('layout').addEventListener('change', () => {
   if (nvl) { fitPending = true; nvl.setLayout($('layout').value); setTimeout(fitAll, 1200); }
 });
 $('copies').addEventListener('change', () => generate());
+$('negEnabled').addEventListener('change', () => {
+  localStorage.setItem('mfc.negEnabled', $('negEnabled').checked ? '1' : '');
+  $('negCopiesWrap').hidden = !$('negEnabled').checked;
+  generate();
+});
+$('showVars').addEventListener('change', () => {
+  localStorage.setItem('mfc.showVars', $('showVars').checked ? '1' : '0');
+  renderGraph();
+});
+$('negCopies').addEventListener('change', () => {
+  localStorage.setItem('mfc.negCopies', $('negCopies').value);
+  generate();
+});
 $('keepWrites').addEventListener('change', () => { if ($('keepWrites').checked) return; reloadFromScript(); });
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); }
@@ -2309,6 +2608,10 @@ const hashQuery = location.hash.startsWith('#q=') ? decodeURIComponent(location.
 $('query').value = hashQuery || localStorage.getItem('mfc.query') || EXAMPLES['Movies — actors & directors'];
 renderHighlight();
 $('copies').value = localStorage.getItem('mfc.copies') || '3';
+$('negEnabled').checked = !!localStorage.getItem('mfc.negEnabled');
+$('negCopies').value = localStorage.getItem('mfc.negCopies') || '2';
+$('negCopiesWrap').hidden = !$('negEnabled').checked;
+$('showVars').checked = localStorage.getItem('mfc.showVars') !== '0';
 $('layout').value = localStorage.getItem('mfc.layout') || 'forceDirected';
 showTab('model');
 
