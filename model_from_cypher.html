@@ -292,7 +292,7 @@
       <select id="examples"><option value="">— pick —</option></select>
     </label>
     <label class="pill" title="How many independent copies of the query pattern to instantiate">Copies
-      <input type="number" id="copies" min="1" max="10" value="3" />
+      <input type="number" id="copies" min="1" max="10" value="1" />
     </label>
     <label class="pill check" title="Also create near-miss copies that each break one pattern or condition of the query, so they should not match">
       <input type="checkbox" id="negEnabled" /> Negative examples
@@ -570,6 +570,10 @@ const ModelFromCypher = (() => {
         if (items.length || e - s === 2) return { kind: 'list', items, js: items.map(x => x.js), cy: '[' + items.map(x => x.cy).join(', ') + ']' };
       }
       if (e - s === 3 && t.t === 'id' && isP(toks[s + 1], '.') && toks[s + 2].t === 'id') {
+        const known = mapVars.get(t.v)?.get(toks[s + 2].v);
+        if (known) return known;
+        const rowParam = paramVars.get(t.v);
+        if (rowParam) return { kind: 'param', name: `${rowParam.name}.${toks[s + 2].v}` };
         return { kind: 'prop', v: t.v, p: toks[s + 2].v, at: s };
       }
       // an expression over query variables (UNWIND x, WITH … AS y, n.prop inside a call) has no value outside the query
@@ -602,6 +606,32 @@ const ModelFromCypher = (() => {
         return k;
       }
       return s + 1;
+    }
+
+    // variables bound to map literals: UNWIND {…} AS v, UNWIND [{…}, …] AS v, WITH {…} AS v → v.key resolves to the entry's value
+    const mapVars = new Map();
+    // variables bound to parameters: UNWIND $rows AS v (a list of maps), WITH $p AS v (a map) → v.key is a parameter field
+    const paramVars = new Map();
+    function collectMapVars() {
+      for (let i = 0; i < N; i++) {
+        const unwind = isKw(toks[i], 'UNWIND');
+        if (!unwind && !isKw(toks[i], 'WITH')) continue;
+        if (toks[i + 1]?.t === 'param' && isKw(toks[i + 2], 'AS') && toks[i + 3]?.t === 'id') {
+          paramVars.set(toks[i + 3].v, { name: toks[i + 1].v, list: unwind });
+          continue;
+        }
+        let open = i + 1;
+        if (unwind && isP(toks[open], '[') && isP(toks[open + 1], '{')) open++;
+        if (!isP(toks[open], '{') || matchOf[open] == null) continue;
+        let after = matchOf[open] + 1;
+        if (open !== i + 1) after = matchOf[i + 1] + 1;
+        if (!isKw(toks[after], 'AS') || toks[after + 1]?.t !== 'id') continue;
+        const map = parseMap(open);
+        if (!map) continue;
+        const entries = new Map();
+        for (const { key, val } of map.entries) if (val && val.kind !== 'prop' && val.kind !== 'expr') entries.set(key, val);
+        mapVars.set(toks[after + 1].v, entries);
+      }
     }
 
     function parseMap(j) {
@@ -834,6 +864,8 @@ const ModelFromCypher = (() => {
       if (isP(toks[i - 1], '(') && isKw(toks[i - 2], 'EXISTS') && isKw(toks[i - 3], 'NOT')) return true;
       return false;
     }
+
+    collectMapVars();
 
     // ---------------------------------------------------------------- pass 1: patterns
     let clause = null;
@@ -1111,6 +1143,7 @@ const ModelFromCypher = (() => {
       if (!r.phantom && r.origin !== 'create' && !r.hasType) model.warnings.push(`Relationship ${r.var ? '“' + r.var + '” ' : ''}has no type — using RELATED_TO.`);
     }
     model.tokens = toks;
+    model.paramVars = paramVars;
     return model;
   }
 
@@ -1228,7 +1261,7 @@ const ModelFromCypher = (() => {
       return params[name];
     };
 
-    const eq = [...cons].reverse().find(c => c.op === '=' && c.val);
+    const eq = [...cons].reverse().find(c => c.op === '=' && c.val && c.val.kind !== 'prop');
     if (eq) {
       const v = eq.val;
       if (v.kind === 'param') {
@@ -1473,6 +1506,17 @@ const ModelFromCypher = (() => {
       else if (info.ctx === 'list' || info.ctx === 'in') params[name] = info.hints.length ? [gen({ kind: 'node', idx: 0, alts: [[]] }, info.hints[0], 0, { json: true }).js] : [1, 2, 3];
       else if (info.hints.length) params[name] = gen({ kind: 'node', idx: 0, alts: [[]] }, info.hints[0], 0, { json: true }).js;
       else params[name] = paramByName(name);
+    }
+
+    // fields of map parameters ($rows.id) become maps: a one-row list for UNWIND $rows, a map for WITH $p
+    for (const { name, list } of model.paramVars?.values() || []) {
+      const row = {};
+      for (const k of Object.keys(params)) {
+        if (!k.startsWith(name + '.')) continue;
+        row[k.slice(name.length + 1)] = params[k];
+        delete params[k];
+      }
+      params[name] = list ? [row] : row;
     }
 
     // variable names
@@ -2645,7 +2689,7 @@ $('formatBtn').addEventListener('click', formatQuery);
 const hashQuery = location.hash.startsWith('#q=') ? decodeURIComponent(location.hash.slice(3)) : null;
 $('query').value = hashQuery || localStorage.getItem('mfc.query') || EXAMPLES['Movies — actors & directors'];
 renderHighlight();
-$('copies').value = localStorage.getItem('mfc.copies') || '3';
+$('copies').value = localStorage.getItem('mfc.copies') || '1';
 $('negEnabled').checked = !!localStorage.getItem('mfc.negEnabled');
 $('negCopies').value = localStorage.getItem('mfc.negCopies') || '2';
 $('negCopiesWrap').hidden = !$('negEnabled').checked;
