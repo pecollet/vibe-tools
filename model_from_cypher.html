@@ -90,6 +90,30 @@
     #status.ready { color: var(--ok); }
     #status.error { color: var(--danger); }
     #status .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; display: inline-block; }
+    #status.ext { color: var(--warn); border-color: rgba(255,210,122,.45); }
+    #connBtn {
+      display: inline-flex; align-items: center; padding: 3px; margin: -3px -4px -3px 0; border: 1px solid transparent; border-radius: 7px;
+      background: transparent; color: var(--muted); cursor: pointer;
+    }
+    #connBtn:hover { color: var(--text); border-color: var(--border); background: rgba(90,167,255,.12); }
+
+    #connDialog {
+      width: min(440px, 92vw); padding: 0; border: 1px solid var(--border); border-radius: 14px;
+      background: var(--panel); color: var(--text); box-shadow: var(--shadow);
+    }
+    #connDialog::backdrop { background: rgba(5,8,14,.6); backdrop-filter: blur(2px); }
+    #connForm { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; }
+    #connForm h2 { margin: 0; font-size: 14px; font-weight: 650; }
+    #connForm .hint { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    #connForm .hint strong { color: var(--warn); font-weight: 600; }
+    #connForm label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+    #connForm input {
+      padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); color: var(--text);
+      font: 12.5px var(--mono); outline: 0;
+    }
+    #connForm input:focus { border-color: var(--accent); }
+    #connForm .msg.error { padding: 6px 0; white-space: pre-wrap; }
+    #connForm .actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
 
     main {
       flex: 1;
@@ -306,8 +330,33 @@
     <button class="btn primary" id="generateBtn" disabled title="Parse the query, build a sample graph, run the query (Ctrl/Cmd+Enter)">Generate &amp; run</button>
     <button class="btn" id="runBtn" disabled title="Re-run the query against the current sample graph (Shift+Enter)">Run query only</button>
     <div class="spacer"></div>
-    <span class="pill" id="status"><span class="dot"></span><span id="statusText">Loading Relate engine…</span></span>
+    <span class="pill" id="status"><span class="dot"></span><span id="statusText">Loading Relate engine…</span>
+      <button id="connBtn" type="button" title="Switch database: embedded Relate or external Neo4j" aria-label="Switch database">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 7h13l-3-3M20 17H7l3 3" />
+        </svg>
+      </button>
+    </span>
   </header>
+
+  <dialog id="connDialog">
+    <form method="dialog" id="connForm">
+      <h2>Connect to an external Neo4j database</h2>
+      <p class="hint">When connected, the sample graph and your queries run against this database instead of the embedded Relate engine.
+        <strong>Generate &amp; run deletes all the data in it</strong> (you're asked to confirm first).</p>
+      <label>URL <input id="connUrl" type="text" placeholder="neo4j://localhost:7687" required autocomplete="url" /></label>
+      <label>User <input id="connUser" type="text" value="neo4j" autocomplete="username" /></label>
+      <label>Password <input id="connPassword" type="password" autocomplete="current-password" /></label>
+      <label>Database <input id="connDb" type="text" placeholder="default database" /></label>
+      <div class="msg error" id="connError" hidden></div>
+      <div class="actions">
+        <button type="button" class="btn" id="connRelate" hidden>Use embedded Relate</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="connCancel">Cancel</button>
+        <button type="submit" class="btn primary" id="connSubmit">Connect</button>
+      </div>
+    </form>
+  </dialog>
 
   <main>
     <section class="side">
@@ -2061,6 +2110,7 @@ const colorFor = label => {
 };
 
 let RelateDb = null, db = null;
+let backend = null; // relateBackend, or a neo4jBackend while connected to an external database
 let NVL = null, IH = null;
 let nvl = null, handlers = [];
 let graph = { nodes: new Map(), rels: new Map() };
@@ -2109,11 +2159,139 @@ async function loadLibraries() {
   await relate.value.default();
   RelateDb = relate.value.RelateDb;
   db = new RelateDb();
+  if (!backend) backend = relateBackend;
   if (!NVL) throw new Error('Relate is ready, but the Neo4j Visualization Library failed to load.');
 }
 
-function exec(query, params) {
-  return JSON.parse(db.execute(query, params ? JSON.stringify(params) : null));
+// ---------------------------------------------------------------- database backends
+// Both return Relate-shaped envelopes: { columns, rows, stats, notifications, error, elapsed_ms }.
+function splitStatements(text) {
+  const out = [];
+  let start = 0;
+  const push = s => { if (MFC.tokenize(s).length) out.push(s.trim()); };
+  for (const t of MFC.tokenize(text)) {
+    if (t.t === 'p' && t.v === ';') { push(text.slice(start, t.pos)); start = t.pos + 1; }
+  }
+  push(text.slice(start));
+  return out;
+}
+const errorEnv = e => ({ error: String(e?.message || e) });
+
+const relateBackend = {
+  kind: 'relate',
+  label: 'Relate WASM ready',
+  async run(query, params) {
+    try { return JSON.parse(db.execute(query, params ? JSON.stringify(params) : null)); } catch (e) { return errorEnv(e); }
+  },
+  async runInTx(script, params, commit) {
+    let envs = [];
+    db.begin();
+    try {
+      envs = db.executeScript(script, JSON.stringify(params)).map(s => JSON.parse(s));
+    } catch (e) {
+      envs.push(errorEnv(e));
+    } finally {
+      const failed = envs.some(e => e.error);
+      try { if (commit && !failed) db.commit(); else db.rollback(); } catch { /* transaction already closed */ }
+    }
+    return envs;
+  },
+  async runAuto(script, params) {
+    try { return db.executeScript(script, JSON.stringify(params)).map(s => JSON.parse(s)); } catch (e) { return [errorEnv(e)]; }
+  },
+  async reset() { db.reset(); },
+};
+
+function neo4jBackend(neo4j, driver, { url, user, database }) {
+  const T = neo4j.types;
+  const session = () => driver.session(database ? { database } : {});
+  // JSON numbers are floats to the driver: send whole numbers as Cypher integers
+  const toParam = v => {
+    if (typeof v === 'number' && Number.isInteger(v)) return neo4j.int(v);
+    if (Array.isArray(v)) return v.map(toParam);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, toParam(x)]));
+    return v;
+  };
+  const conv = v => {
+    if (v === null || v === undefined) return null;
+    if (neo4j.isInt(v)) return v.inSafeRange() ? v.toNumber() : v.toString();
+    if (Array.isArray(v)) return v.map(conv);
+    if (v instanceof T.Node) return { kind: 'node', id: v.elementId, labels: v.labels, properties: conv(v.properties) };
+    if (v instanceof T.Relationship) {
+      return { kind: 'relationship', id: v.elementId, type: v.type, start_node: v.startNodeElementId, end_node: v.endNodeElementId, properties: conv(v.properties) };
+    }
+    if (v instanceof T.Path) {
+      const out = [conv(v.start)];
+      v.segments.forEach(s => out.push(conv(s.relationship), conv(s.end)));
+      return out;
+    }
+    if (neo4j.isDate(v) || neo4j.isDateTime(v) || neo4j.isLocalDateTime(v) || neo4j.isTime(v) || neo4j.isLocalTime(v) || neo4j.isDuration(v) || neo4j.isPoint(v)) return v.toString();
+    if (typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, conv(x)]));
+    return v;
+  };
+  const toEnv = res => {
+    const s = res.summary;
+    const stats = Object.fromEntries(Object.entries(s.counters.updates()).map(([k, n]) => [k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), n]));
+    const ms = x => (x && neo4j.isInt(x) ? x.toNumber() : Number(x) || 0);
+    return {
+      columns: res.records[0]?.keys || [],
+      rows: res.records.map(r => Object.fromEntries(r.keys.map(k => [k, conv(r.get(k))]))),
+      stats,
+      notifications: (s.notifications || []).map(n => ({ title: n.title, code: n.code, description: n.description })),
+      elapsed_ms: ms(s.resultAvailableAfter) + ms(s.resultConsumedAfter),
+    };
+  };
+  const neoError = e => ({ error: (e.code ? e.code + ': ' : '') + e.message });
+  const host = url.replace(/^[a-z+]+:\/\//, '');
+  return {
+    kind: 'neo4j',
+    label: `Neo4j · ${host}${database ? '/' + database : ''} (${user})`,
+    url, driver,
+    owned: false, // set once the user has agreed to replace the database's content
+    async run(query, params) {
+      const ses = session();
+      try { return toEnv(await ses.run(query, toParam(params || {}))); } catch (e) { return neoError(e); } finally { await ses.close(); }
+    },
+    async runInTx(script, params, commit) {
+      const ses = session();
+      const tx = ses.beginTransaction();
+      const envs = [];
+      try {
+        for (const stmt of splitStatements(script)) {
+          try { envs.push(toEnv(await tx.run(stmt, toParam(params || {})))); } catch (e) { envs.push(neoError(e)); break; }
+        }
+      } finally {
+        const failed = envs.some(e => e.error);
+        try { if (commit && !failed) await tx.commit(); else await tx.rollback(); } catch { /* transaction already closed */ }
+        await ses.close();
+      }
+      return envs;
+    },
+    async runAuto(script, params) {
+      const envs = [];
+      for (const stmt of splitStatements(script)) {
+        const env = await this.run(stmt, params);
+        envs.push(env);
+        if (env.error) break;
+      }
+      return envs;
+    },
+    async reset() {
+      let env = await this.run('MATCH (n) CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS');
+      if (env.error) env = await this.run('MATCH (n) CALL { WITH n DETACH DELETE n } IN TRANSACTIONS OF 1000 ROWS');
+      if (env.error) throw new Error('Could not clear the Neo4j database: ' + env.error);
+    },
+  };
+}
+
+const exec = (query, params) => backend.run(query, params);
+
+// operations run one at a time, so async database calls never interleave
+let queue = Promise.resolve();
+function enqueue(fn) {
+  const p = queue.then(fn);
+  queue = p.catch(e => console.error(e));
+  return p;
 }
 
 // ---------------------------------------------------------------- generate
@@ -2176,8 +2354,12 @@ function deobfuscateEditor() {
   return d.count;
 }
 
-async function generate() {
-  if (!db) return;
+function generate() { return enqueue(generateNow); }
+function runQuery() { return enqueue(runQueryNow); }
+function reloadFromScript() { return enqueue(reloadFromScriptNow); }
+
+async function generateNow() {
+  if (!backend) return;
   const replaced = deobfuscateEditor();
   const query = $('query').value;
   localStorage.setItem('mfc.query', query);
@@ -2203,19 +2385,14 @@ async function generate() {
   sampleInfo = { bindings: sample.bindings, negatives: sample.negatives };
   $('script').value = sample.script;
   $('params').value = JSON.stringify(sample.params, null, 2);
-  if (!loadScript(sample.script)) return;
-  runQuery();
+  if (!await loadScript(sample.script)) return;
+  await runQueryNow();
 }
 
 // runs the sample script one statement at a time, recording which script variable created each element
-function runScript(script) {
+async function runScript(script) {
   origins = { nodes: new Map(), rels: new Map() };
-  const stmts = [];
-  let start = 0;
-  for (const t of MFC.tokenize(script)) {
-    if (t.t === 'p' && t.v === ';') { stmts.push(script.slice(start, t.pos)); start = t.pos + 1; }
-  }
-  stmts.push(script.slice(start));
+  const stmts = splitStatements(script);
   const OTHER_CLAUSES = new Set(['MATCH', 'MERGE', 'WITH', 'RETURN', 'UNWIND', 'SET', 'DELETE', 'REMOVE', 'CALL', 'FOREACH', 'LOAD', 'FINISH', 'UNION']);
   const originOf = name => {
     const b = sampleInfo.bindings[name];
@@ -2228,7 +2405,7 @@ function runScript(script) {
     const toks = MFC.tokenize(s);
     if (!toks.length) continue;
     const plainCreate = toks[0].u === 'CREATE' && !toks.some(t => t.t === 'id' && !t.q && OTHER_CLAUSES.has(t.u));
-    const env = JSON.parse(db.execute(plainCreate ? s + '\nRETURN *' : s, null));
+    const env = await backend.run(plainCreate ? s + '\nRETURN *' : s);
     envs.push(env);
     if (env.error) break;
     if (!plainCreate) continue;
@@ -2241,37 +2418,56 @@ function runScript(script) {
   return envs;
 }
 
-function loadScript(script) {
-  db.reset();
+// an external database is only wiped once the user has agreed to replace its content
+async function confirmWipe() {
+  if (backend.kind !== 'neo4j' || backend.owned) return true;
+  const env = await backend.run('MATCH (n) RETURN count(n) AS c');
+  if (env.error) { setStatus(env.error, 'error'); return false; }
+  const count = env.rows?.[0]?.c || 0;
+  if (count && !confirm(`Generating the sample graph deletes everything in the external database.\n\nDelete all ${count.toLocaleString()} nodes in ${backend.url}?`)) return false;
+  backend.owned = true;
+  return true;
+}
+
+async function loadScript(script) {
+  if (!await confirmWipe()) return false;
+  if (backend.kind === 'neo4j') setStatus('Loading the sample graph into Neo4j…', 'ext');
+  try {
+    await backend.reset();
+  } catch (e) {
+    setStatus(e.message, 'error');
+    return false;
+  }
   labelColors.clear();
-  const envs = runScript(script);
+  const envs = await runScript(script);
+  if (backend.kind === 'neo4j') setStatus(backend.label, 'ext');
   const failed = envs.find(e => e.error);
   if (failed) {
     $('scriptMsg').className = 'msg error';
     $('scriptMsg').textContent = 'Sample data script failed:\n' + failed.error;
     showTab('script');
-    fetchGraph();
+    await fetchGraph();
     renderGraph();
     return false;
   }
   $('scriptMsg').className = 'msg';
   $('scriptMsg').textContent = 'Generated Cypher that creates the sample graph. Edit it and click “Reload graph” to use your own data.';
-  fetchGraph();
+  await fetchGraph();
   highlight = null;
   renderGraph();
   return true;
 }
 
-function reloadFromScript() {
-  if (!db) return;
-  if (loadScript($('script').value)) runQuery();
+async function reloadFromScriptNow() {
+  if (!backend) return;
+  if (await loadScript($('script').value)) await runQueryNow();
 }
 
-function fetchGraph() {
+async function fetchGraph() {
   graph = { nodes: new Map(), rels: new Map() };
-  const n = exec('MATCH (n) RETURN n LIMIT 2000');
+  const n = await exec('MATCH (n) RETURN n LIMIT 2000');
   (n.rows || []).forEach(r => graph.nodes.set(r.n.id, r.n));
-  const r = exec('MATCH ()-[r]->() RETURN r LIMIT 5000');
+  const r = await exec('MATCH ()-[r]->() RETURN r LIMIT 5000');
   (r.rows || []).forEach(x => graph.rels.set(x.r.id, x.r));
 }
 
@@ -2284,8 +2480,8 @@ function collectElements(value, acc) {
   Object.values(value).forEach(v => collectElements(v, acc));
 }
 
-function runQuery() {
-  if (!db) return;
+async function runQueryNow() {
+  if (!backend) return;
   deobfuscateEditor();
   const query = $('query').value.trim();
   if (!query) return;
@@ -2301,30 +2497,42 @@ function runQuery() {
   // CALL { … } IN TRANSACTIONS only runs in an implicit transaction: run it auto-committed, then restore the sample graph
   const toks = MFC.tokenize(query);
   const inTx = toks.some((t, i) => t.u === 'IN' && (toks[i + 1]?.u === 'TRANSACTIONS' || (toks[i + 1]?.u === 'CONCURRENT' && toks[i + 2]?.u === 'TRANSACTIONS')));
-  let envs = [];
-  let thrown = null;
-  if (!inTx) db.begin();
-  try {
-    envs = db.executeScript(query, JSON.stringify(params)).map(s => JSON.parse(s));
-  } catch (e) {
-    thrown = e;
-  } finally {
-    const failed = thrown || envs.some(e => e.error);
-    if (!inTx) { try { if (keep && !failed) db.commit(); else db.rollback(); } catch { /* transaction already closed */ } }
+  if (inTx && !keep && backend.kind === 'neo4j' && !backend.owned) {
+    $('results').innerHTML = '<div class="msg error">CALL { … } IN TRANSACTIONS commits as it goes and can\'t be rolled back. '
+      + 'Tick “Keep query writes” to run it against this database anyway, or Generate &amp; run first to replace its content with the sample graph.</div>';
+    showTab('results');
+    return;
   }
-  if (inTx && !keep) {
-    db.reset();
-    runScript($('script').value);
+  const envs = inTx ? await backend.runAuto(query, params) : await backend.runInTx(query, params, keep);
+  // restoring means wiping, which an external database only allows once its content was handed over to the sample
+  if (inTx && !keep && (backend.kind === 'relate' || backend.owned)) {
+    try { await backend.reset(); await runScript($('script').value); } catch (e) { setStatus(e.message, 'error'); }
   }
-  if (keep) fetchGraph();
+  const ownGraph = backend.kind === 'relate' || backend.owned;
+  if (ownGraph && (keep || inTx)) await fetchGraph();
 
   const last = envs[envs.length - 1];
-  const err = thrown ? String(thrown.message || thrown) : envs.find(e => e.error)?.error;
+  const err = envs.find(e => e.error)?.error;
   const acc = { nodes: new Set(), rels: new Set() };
   envs.forEach(e => (e.rows || []).forEach(row => collectElements(row, acc)));
   highlight = acc.nodes.size || acc.rels.size ? acc : null;
   renderResults(last, err, envs);
-  if (keep) renderGraph(); else applyHighlight();
+  if (!ownGraph) {
+    // the database still holds its own data: draw what the query returned instead of the whole database
+    graph = { nodes: new Map(), rels: new Map() };
+    const add = v => {
+      if (v === null || typeof v !== 'object') return;
+      if (Array.isArray(v)) { v.forEach(add); return; }
+      if (v.kind === 'node') { graph.nodes.set(v.id, v); return; }
+      if (v.kind === 'relationship') { graph.rels.set(v.id, v); return; }
+      Object.values(v).forEach(add);
+    };
+    envs.forEach(e => (e.rows || []).forEach(add));
+    for (const [id, r] of graph.rels) if (!graph.nodes.has(r.start_node) || !graph.nodes.has(r.end_node)) graph.rels.delete(id);
+    highlight = null;
+    renderGraph();
+  } else if (keep || inTx) renderGraph();
+  else applyHighlight();
 }
 
 function cellText(v) {
@@ -2404,8 +2612,14 @@ function varBadge(v) {
   return el;
 }
 
+// NVL id -> database id (a number in Relate, an elementId string in Neo4j)
+const nvlIds = new Map();
+
 function toNvl() {
   const hn = highlight?.nodes, hr = highlight?.rels;
+  nvlIds.clear();
+  graph.nodes.forEach((n, id) => nvlIds.set('n' + id, id));
+  graph.rels.forEach((r, id) => nvlIds.set('r' + id, id));
   const nodes = [...graph.nodes.values()].map(n => {
     const o = origins.nodes.get(n.id);
     const base = colorFor(n.labels[0]);
@@ -2537,7 +2751,7 @@ function renderLegend() {
 }
 
 function inspect(kind, nvlId) {
-  const id = Number(nvlId.slice(1));
+  const id = nvlIds.get(nvlId);
   const el = kind === 'node' ? graph.nodes.get(id) : graph.rels.get(id);
   if (!el) return;
   const box = $('inspector');
@@ -2663,7 +2877,10 @@ $('negCopies').addEventListener('change', () => {
   localStorage.setItem('mfc.negCopies', $('negCopies').value);
   generate();
 });
-$('keepWrites').addEventListener('change', () => { if ($('keepWrites').checked) return; reloadFromScript(); });
+$('keepWrites').addEventListener('change', () => {
+  if ($('keepWrites').checked || (backend?.kind === 'neo4j' && !backend.owned)) return;
+  reloadFromScript();
+});
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); generate(); }
   else if (e.key === 'Enter' && e.shiftKey && (document.activeElement === $('query') || document.activeElement === $('params'))) { e.preventDefault(); runQuery(); }
@@ -2686,6 +2903,79 @@ $('query').addEventListener('scroll', () => {
 });
 $('formatBtn').addEventListener('click', formatQuery);
 
+// ---------------------------------------------------------------- external Neo4j connection
+const NEO4J_DRIVER_URL = 'https://cdn.jsdelivr.net/npm/neo4j-driver@5.28.3/lib/browser/neo4j-web.esm.min.js';
+let neo4jLib = null;
+
+function openConnDialog() {
+  const saved = JSON.parse(localStorage.getItem('mfc.neo4j') || '{}');
+  $('connUrl').value = saved.url || '';
+  $('connUser').value = saved.user || 'neo4j';
+  $('connDb').value = saved.database || '';
+  $('connPassword').value = '';
+  $('connError').hidden = true;
+  $('connRelate').hidden = backend?.kind !== 'neo4j';
+  $('connDialog').showModal();
+  ($('connUrl').value ? $('connPassword') : $('connUrl')).focus();
+}
+
+async function connectNeo4j() {
+  const url = $('connUrl').value.trim();
+  const user = $('connUser').value.trim();
+  const password = $('connPassword').value;
+  const database = $('connDb').value.trim();
+  localStorage.setItem('mfc.neo4j', JSON.stringify({ url, user, database }));
+  const submit = $('connSubmit');
+  submit.disabled = true;
+  submit.textContent = 'Connecting…';
+  $('connError').hidden = true;
+  let driver = null;
+  try {
+    if (!neo4jLib) { const mod = await import(NEO4J_DRIVER_URL); neo4jLib = mod.default || mod; }
+    driver = neo4jLib.driver(url, neo4jLib.auth.basic(user, password));
+    await driver.verifyConnectivity(database ? { database } : undefined);
+  } catch (e) {
+    try { await driver?.close(); } catch { /* ignore */ }
+    let msg = String(e.message || e);
+    if (location.protocol === 'https:' && !/^\w+\+s(sc)?:\/\//.test(url) && !/localhost|127\.0\.0\.1/.test(url)) {
+      msg += '\n\nThis page is served over https, so the browser only allows encrypted connections (neo4j+s:// or bolt+s://) to remote servers.';
+    }
+    $('connError').textContent = msg;
+    $('connError').hidden = false;
+    return;
+  } finally {
+    submit.disabled = false;
+    submit.textContent = 'Connect';
+  }
+  $('connDialog').close();
+  await enqueue(async () => {
+    if (backend?.kind === 'neo4j') await backend.driver.close().catch(() => {});
+    backend = neo4jBackend(neo4jLib, driver, { url, user, database });
+    setStatus(backend.label, 'ext');
+    $('generateBtn').disabled = false;
+    $('runBtn').disabled = false;
+    graph = { nodes: new Map(), rels: new Map() };
+    origins = { nodes: new Map(), rels: new Map() };
+    highlight = null;
+    renderGraph();
+    $('model').insertAdjacentHTML('afterbegin', `<div class="note-info">ℹ Connected to ${esc(url)}. “Run query only” runs your query against its current data (rolled back unless “Keep query writes” is ticked); “Generate &amp; run” replaces its content with the sample graph.</div>`);
+    showTab('model');
+  });
+}
+
+async function useRelate() {
+  if (backend?.kind === 'neo4j') await backend.driver.close().catch(() => {});
+  if (!db) { setStatus('Relate is not available', 'error'); backend = null; return; }
+  backend = relateBackend;
+  setStatus(relateBackend.label, 'ready');
+  await generateNow();
+}
+
+$('connBtn').addEventListener('click', openConnDialog);
+$('connCancel').addEventListener('click', () => $('connDialog').close());
+$('connRelate').addEventListener('click', () => { $('connDialog').close(); enqueue(useRelate); });
+$('connForm').addEventListener('submit', e => { e.preventDefault(); connectNeo4j(); });
+
 const hashQuery = location.hash.startsWith('#q=') ? decodeURIComponent(location.hash.slice(3)) : null;
 $('query').value = hashQuery || localStorage.getItem('mfc.query') || EXAMPLES['Movies — actors & directors'];
 renderHighlight();
@@ -2699,15 +2989,20 @@ showTab('model');
 
 loadLibraries()
   .then(() => {
-    setStatus('Relate WASM ready', 'ready');
+    if (backend !== relateBackend) return; // connected to Neo4j while Relate was loading
+    setStatus(relateBackend.label, 'ready');
     $('generateBtn').disabled = false;
     $('runBtn').disabled = false;
     generate();
   })
   .catch(e => {
     console.error(e);
+    if (backend && backend !== relateBackend) return;
     setStatus(e.message, 'error');
-    if (db) { $('generateBtn').disabled = false; $('runBtn').disabled = false; generate(); }
+    if (!backend) return;
+    $('generateBtn').disabled = false;
+    $('runBtn').disabled = false;
+    generate();
   });
 </script>
 </body>
