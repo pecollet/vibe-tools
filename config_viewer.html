@@ -101,6 +101,29 @@
 
     .pill strong { color: var(--text); font-weight: 650; }
 
+    .pill.check {
+      cursor: pointer;
+      user-select: none;
+      color: var(--text);
+    }
+
+    .pill.check input {
+      accent-color: var(--accent);
+      width: 14px;
+      height: 14px;
+      margin: 0;
+    }
+
+    .pill.check:has(input:checked) {
+      border-color: rgba(90, 167, 255, 0.7);
+      background: rgba(90, 167, 255, 0.12);
+    }
+
+    .pill.check:has(input:disabled) {
+      opacity: 0.45;
+      cursor: default;
+    }
+
     .btn {
       cursor: pointer;
       user-select: none;
@@ -119,6 +142,15 @@
     .btn:hover { border-color: rgba(90,167,255,.6); }
 
     .btn:active { transform: translateY(1px); }
+
+    .btn[aria-disabled="true"] {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .btn[aria-disabled="true"]:hover { border-color: var(--border); }
+
+    .btn[aria-disabled="true"]:active { transform: none; }
 
     main {
       height: calc(100vh - 61px);
@@ -399,6 +431,11 @@
         <span>Differ</span>
         <strong id="diffCount">0</strong>
       </div>
+      <label class="pill check" title="Show only settings whose value differs from the documented default">
+        <input id="diffOnly" type="checkbox" disabled />
+        <span>Differ from default</span>
+      </label>
+      <div class="btn" id="exportBtn" title="Download the filtered table as CSV" aria-disabled="true">⬇ Export CSV</div>
       <div class="btn" id="clearBtn" title="Clear table">🧹 Clear</div>
     </div>
   </header>
@@ -476,6 +513,7 @@
       entries: /** @type {{ key: string, values: string[] }[]} */ ([]),
       sort: { col: 'key', dir: 'asc' },
       filter: '',
+      onlyDiffers: false,
       docsExact: /** @type {Map<string, DocsMeta>} */ (new Map()),
       docsTemplates: /** @type {{ re: RegExp, meta: DocsMeta }[]} */ ([]),
       docsReady: false
@@ -487,9 +525,11 @@
       fileName: document.getElementById('fileName'),
       error: document.getElementById('error'),
       filter: document.getElementById('filter'),
+      diffOnly: document.getElementById('diffOnly'),
       tbody: document.getElementById('tbody'),
       rows: document.getElementById('rows'),
       total: document.getElementById('total'),
+      exportBtn: document.getElementById('exportBtn'),
       clearBtn: document.getElementById('clearBtn'),
       sortKey: document.getElementById('sortKey'),
       sortVal: document.getElementById('sortVal'),
@@ -502,19 +542,26 @@
       el.error.textContent = msg || '';
     }
 
+    function setExportEnabled(enabled) {
+      el.exportBtn.setAttribute('aria-disabled', enabled ? 'false' : 'true');
+    }
+
     function resetUIEmpty() {
       el.tbody.innerHTML = `<tr><td colspan="${COLS}" class="empty">Drop a file to see parsed properties.</td></tr>`;
       el.diffPill.hidden = true;
       el.rows.textContent = '0';
       el.total.textContent = '0';
       el.fileName.textContent = '';
+      setExportEnabled(false);
       setError('');
     }
 
     function clearAll() {
       state.entries = [];
       state.filter = '';
+      state.onlyDiffers = false;
       el.filter.value = '';
+      el.diffOnly.checked = false;
       state.sort = { col: 'key', dir: 'asc' };
       updateSortIndicators();
       resetUIEmpty();
@@ -590,11 +637,20 @@
       });
     }
 
-    function filterEntries(entries) {
-      const f = state.filter.trim().toLowerCase();
-      if (!f) return entries;
+    function differsFromDefault(entry) {
+      const meta = lookupDocs(entry.key);
+      if (!meta || !meta.hasDefault) return false;
+      return entry.values.some(v => !sameValue(v, meta.defaultValue));
+    }
 
-      return entries.filter(e => {
+    function filterEntries(entries) {
+      let view = entries;
+      if (state.onlyDiffers) view = view.filter(differsFromDefault);
+
+      const f = state.filter.trim().toLowerCase();
+      if (!f) return view;
+
+      return view.filter(e => {
         if (e.key.toLowerCase().includes(f)) return true;
         for (const v of e.values) {
           if ((v ?? '').toLowerCase().includes(f)) return true;
@@ -629,6 +685,7 @@
 
       el.total.textContent = String(total);
       el.rows.textContent = String(view.length);
+      setExportEnabled(view.length > 0);
 
       if (total === 0) {
         resetUIEmpty();
@@ -636,7 +693,10 @@
       }
 
       if (view.length === 0) {
-        el.tbody.innerHTML = `<tr><td colspan="${COLS}" class="empty">No matches for the current filter.</td></tr>`;
+        const msg = state.filter.trim()
+          ? 'No matches for the current filter.'
+          : 'No settings differ from the documented default.';
+        el.tbody.innerHTML = `<tr><td colspan="${COLS}" class="empty">${msg}</td></tr>`;
         updateDiffCount(state.entries);
         return;
       }
@@ -677,6 +737,63 @@
       updateDiffCount(state.entries);
     }
 
+    function csvField(value) {
+      const s = String(value ?? '');
+      if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+      return s;
+    }
+
+    function visibleEntries() {
+      return sortEntries(filterEntries(state.entries));
+    }
+
+    function rowCells(entry) {
+      const meta = lookupDocs(entry.key);
+      const fragment = meta && meta.anchor ? meta.anchor : ('config_' + entry.key);
+      const docsUrl = DOCS_PAGE_URL + '#' + encodeURIComponent(fragment);
+      const valueLines = entry.values.slice();
+      const anyDiffer = differsFromDefault(entry);
+      if (anyDiffer) valueLines.push('default: ' + meta.defaultValue);
+      const labels = meta ? meta.labels.map(l => l.text).join('; ') : '';
+      return [
+        entry.key,
+        valueLines.join('\n'),
+        meta ? meta.description : '',
+        meta ? meta.validValues : '',
+        labels,
+        docsUrl
+      ];
+    }
+
+    function exportFilename() {
+      const raw = (el.fileName.textContent || 'config').trim() || 'config';
+      const base = raw.replace(/\.[^.\\/]+$/, '').replace(/[\\/:*?"<>|]+/g, '_') || 'config';
+      return base + ((state.filter.trim() || state.onlyDiffers) ? '-filtered' : '') + '.csv';
+    }
+
+    function exportCsv() {
+      if (el.exportBtn.getAttribute('aria-disabled') === 'true') return;
+      const view = visibleEntries();
+      if (view.length === 0) {
+        setError('No rows to export.');
+        return;
+      }
+      setError('');
+      const headers = ['Key', 'Value', 'Description', 'Valid values', 'Labels', 'Docs'];
+      const lines = [headers.map(csvField).join(',')];
+      for (const entry of view) lines.push(rowCells(entry).map(csvField).join(','));
+      const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = exportFilename();
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
     function updateDiffCount(entries) {
       if (!state.docsReady || entries.length === 0) {
         el.diffPill.hidden = true;
@@ -684,9 +801,7 @@
       }
       let n = 0;
       for (const e of entries) {
-        const meta = lookupDocs(e.key);
-        if (!meta || !meta.hasDefault) continue;
-        if (e.values.some(v => !sameValue(v, meta.defaultValue))) n++;
+        if (differsFromDefault(e)) n++;
       }
       el.diffCount.textContent = String(n);
       el.diffPill.hidden = n === 0;
@@ -714,6 +829,7 @@
         }
       }
       state.docsReady = true;
+      el.diffOnly.disabled = false;
     }
 
     function templateToRegExp(name) {
@@ -999,6 +1115,9 @@
       }
       console.error(lastErr);
       state.docsReady = false;
+      state.onlyDiffers = false;
+      el.diffOnly.checked = false;
+      el.diffOnly.disabled = true;
       setDocsStatus('Reference unavailable');
     }
 
@@ -1074,6 +1193,11 @@
       renderTable();
     });
 
+    el.diffOnly.addEventListener('change', () => {
+      state.onlyDiffers = el.diffOnly.checked;
+      renderTable();
+    });
+
     // Sort
     document.querySelectorAll('th[data-col]').forEach(th => {
       th.addEventListener('click', () => {
@@ -1090,7 +1214,8 @@
       });
     });
 
-    // Clear
+    // Export / clear
+    el.exportBtn.addEventListener('click', exportCsv);
     el.clearBtn.addEventListener('click', clearAll);
 
     // Initial
