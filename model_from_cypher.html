@@ -274,6 +274,10 @@
     .chip .n { font-weight: 400; opacity: .7; }
     .chip.neg { background: #fbe9e7; color: #a8322b; }
     .chip.neg img { width: 12px; height: 12px; }
+    .chip.opt { background: #e5effb; color: #1765c1; }
+    .chip.opt img { width: 12px; height: 12px; }
+    .opt-icon { width: 12px; height: 12px; vertical-align: -2px; }
+    #inspector .origin.opt { color: #1765c1; }
     .var-badge-wrap { position: relative; width: 100%; height: 100%; pointer-events: none; }
     .var-badge {
       display: inline-block; padding: 0 5px; border-radius: 4px; background: #1d2433; color: #fff;
@@ -871,6 +875,7 @@ const ModelFromCypher = (() => {
       if (phantom) return el;
       el.phantom = false;
       if (origin !== 'create') el.origin = 'match';
+      if (optionalClause) el.inOptional = true; else el.inMandatory = true;
       const filter = filteringNow();
       if (filter) el.filtering = true;
       if (info.hasLabel) el.alts = crossAlts(el.alts, info.alts);
@@ -894,6 +899,7 @@ const ModelFromCypher = (() => {
       model.rels.push(el);
       if (info.var) scopes[scope].set(info.var, el);
       if (!phantom) {
+        if (optionalClause) el.inOptional = true; else el.inMandatory = true;
         el.filtering = filteringNow();
         for (const { key, val } of info.props) {
           propEntry(el, key).cons.push({ op: '=', val, filter: el.filtering });
@@ -966,6 +972,8 @@ const ModelFromCypher = (() => {
       for (const [p, e] of drop.props) propEntry(keep, p).cons.push(...e.cons);
       keep.phantom = keep.phantom && drop.phantom;
       keep.filtering = keep.filtering || drop.filtering;
+      keep.inOptional = keep.inOptional || drop.inOptional;
+      keep.inMandatory = keep.inMandatory || drop.inMandatory;
       if (drop.origin === 'match') keep.origin = 'match';
       if (!keep.var) keep.var = drop.var;
       for (const r of model.rels) { if (r.from === drop) r.from = keep; if (r.to === drop) r.to = keep; }
@@ -1193,6 +1201,8 @@ const ModelFromCypher = (() => {
     }
     model.tokens = toks;
     model.paramVars = paramVars;
+    // elements that only appear in OPTIONAL MATCH patterns
+    for (const el of [...model.nodes, ...model.rels]) el.optionalOnly = !el.phantom && !!el.inOptional && !el.inMandatory;
     return model;
   }
 
@@ -1653,11 +1663,11 @@ const ModelFromCypher = (() => {
     const lines = [`// Sample graph instantiated from the query's patterns (${copies} cop${copies === 1 ? 'y' : 'ies'}` +
       (negatives.length ? `, plus ${negatives.length} negative cop${negatives.length === 1 ? 'y' : 'ies'} that should not match` : '') + ')'];
     let nodeCount = 0, relCount = 0;
-    // script variable -> { var: query variable or null, neg: negative copy number or 0 }
+    // script variable -> { var: query variable or null, neg: negative copy number or 0, optional: only in OPTIONAL MATCH }
     const bindings = {};
     const emitCopy = (c, tag, ms = [], neg = 0) => {
       const parts = [];
-      const bind = (name, el) => { bindings[name] = { var: el?.var || null, neg }; return name; };
+      const bind = (name, el, optional = !!el?.optionalOnly) => { bindings[name] = { var: el?.var || null, neg, optional }; return name; };
       const nv = el => bind(`${names.get(el)}_${tag}`, el);
       const has = (kind, key, el) => ms.some(m => m.kind === kind && m[key] === el);
       for (const n of nodes) {
@@ -1676,7 +1686,7 @@ const ModelFromCypher = (() => {
         for (let h = 1; h <= hops; h++) {
           let next = nv(end);
           if (h < hops) {
-            next = bind(`${names.get(r)}_hop${h}_${tag}`, null);
+            next = bind(`${names.get(r)}_hop${h}_${tag}`, null, !!r.optionalOnly);
             const lbl = sameLabels(r.from, r.to, c) ? labelCy(labelsFor(r.from, c)) : '';
             parts.push(`(${next}${lbl})`);
             nodeCount++;
@@ -2042,7 +2052,7 @@ const ModelFromCypher = (() => {
       return { var: n.var, labels, props: [...n.props.keys()] };
     };
     return {
-      nodes: model.nodes.filter(n => n.origin !== 'create').map(n => ({ ...nodeTxt(n), phantom: n.phantom })),
+      nodes: model.nodes.filter(n => n.origin !== 'create').map(n => ({ ...nodeTxt(n), phantom: n.phantom, optional: n.optionalOnly })),
       rels: model.rels.filter(r => r.origin !== 'create').map(r => ({
         var: r.var,
         types: r.alts.map(a => a.join('&')).filter(Boolean).join('|'),
@@ -2050,6 +2060,7 @@ const ModelFromCypher = (() => {
         from: nodeTxt(r.from), to: nodeTxt(r.to), dir: r.dir,
         range: r.varLen ? `*${r.min}..${r.max === Infinity ? '' : r.max}` : '',
         phantom: r.phantom,
+        optional: r.optionalOnly,
       })),
       created: model.nodes.filter(n => n.origin === 'create').length + model.rels.filter(r => r.origin === 'create').length,
       warnings: model.warnings,
@@ -2303,13 +2314,14 @@ function renderModel(desc) {
   (desc.notes || []).forEach(n => { html += `<div class="note-info">ℹ ${esc(n)}</div>`; });
   desc.warnings.forEach(w => { html += `<div class="warn">⚠ ${esc(w)}</div>`; });
   html += `<h3>Nodes (${desc.nodes.filter(n => !n.phantom).length})</h3><ul>`;
-  desc.nodes.forEach(n => { html += `<li class="${n.phantom ? 'phantom' : ''}">${nodeHtml(n)}${n.phantom ? ' <span class="note">— negated pattern, not instantiated</span>' : ''}</li>`; });
+  const optNote = x => (x.optional ? ` <img class="opt-icon" src="${OPT_ICON}" alt="?" title="Only in OPTIONAL MATCH patterns" /><span class="note"> optional</span>` : '');
+  desc.nodes.forEach(n => { html += `<li class="${n.phantom ? 'phantom' : ''}">${nodeHtml(n)}${optNote(n)}${n.phantom ? ' <span class="note">— negated pattern, not instantiated</span>' : ''}</li>`; });
   html += '</ul>';
   html += `<h3>Relationships (${desc.rels.filter(r => !r.phantom).length})</h3><ul>`;
   desc.rels.forEach(r => {
     const body = `[<span class="var">${esc(r.var || '')}</span>${r.types ? '<span class="typ">:' + esc(r.types) + '</span>' : ''}${esc(r.range)}${r.props.length ? ' {<span class="prop">' + r.props.map(esc).join(', ') + '</span>}' : ''}]`;
     const arrow = r.dir === 'none' ? `-${body}-` : `-${body}->`;
-    html += `<li class="${r.phantom ? 'phantom' : ''}">${shortNode(r.from)}${arrow}${shortNode(r.to)}${r.phantom ? ' <span class="note">— negated pattern, not instantiated</span>' : ''}</li>`;
+    html += `<li class="${r.phantom ? 'phantom' : ''}">${shortNode(r.from)}${arrow}${shortNode(r.to)}${optNote(r)}${r.phantom ? ' <span class="note">— negated pattern, not instantiated</span>' : ''}</li>`;
   });
   html += '</ul>';
   if (desc.negatives?.length) {
@@ -2598,6 +2610,20 @@ const NEG_ICON = 'data:image/svg+xml,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#fff" stroke="#d6453d" stroke-width="3"/>' +
   '<path d="M5 19 19 5" stroke="#d6453d" stroke-width="3"/></svg>');
 const NEG_REL_COLOR = '#e28a84';
+const OPT_GLYPH = (cx, cy) => `<circle cx="${cx}" cy="${cy}" r="10" fill="#fff" stroke="#1765c1" stroke-width="3"/>` +
+  `<path d="M${cx - 3.2} ${cy - 2.6}a3.4 3.4 0 1 1 4.6 3.2c-1 .4-1.4 1-1.4 2v.8" fill="none" stroke="#1765c1" stroke-width="2.6" stroke-linecap="round"/>` +
+  `<circle cx="${cx}" cy="${cy + 5.6}" r="1.6" fill="#1765c1"/>`;
+const svgIcon = (vb, body) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}">${body}</svg>`);
+const OPT_ICON = svgIcon('0 0 24 24', OPT_GLYPH(12, 12));
+// an element that is both optional and in a negative copy gets both marks side by side
+const OPT_NEG_ICON = svgIcon('0 0 48 48', OPT_GLYPH(12, 24) +
+  '<circle cx="36" cy="24" r="10" fill="#fff" stroke="#d6453d" stroke-width="3"/><path d="M29 31 43 17" stroke="#d6453d" stroke-width="3"/>');
+function marks(o, kind) {
+  if (!o?.neg && !o?.optional) return {};
+  if (kind === 'rel') return o.optional ? { overlayIcon: { url: OPT_ICON, position: [0, -1.4], size: 1.1 } } : {};
+  if (o.neg && o.optional) return { overlayIcon: { url: OPT_NEG_ICON, position: [0.55, -0.75], size: 0.8 } };
+  return { overlayIcon: { url: o.neg ? NEG_ICON : OPT_ICON, position: [0.75, -0.75], size: 0.45 } };
+}
 // pale variant of a label colour for negative-copy nodes
 function paler(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -2630,7 +2656,7 @@ function toNvl() {
       size: o?.neg ? 24 : 28,
       selected: !!hn && hn.has(n.id),
       disabled: !!hn && !hn.has(n.id),
-      ...(o?.neg ? { overlayIcon: { url: NEG_ICON, position: [0.75, -0.75], size: 0.45 } } : {}),
+      ...marks(o, 'node'),
       ...(o?.var && showVars() ? { html: varBadge(o.var) } : {}),
     };
   });
@@ -2644,6 +2670,7 @@ function toNvl() {
       caption: o?.var && showVars() ? `${o.var}:${r.type}` : r.type,
       color: o?.neg ? NEG_REL_COLOR : '#8592a8',
       width: 1.5,
+      ...marks(o, 'rel'),
       selected: !!hr && hr.has(r.id),
       disabled: !!hn && !hr.has(r.id) && !(hn.has(r.start_node) && hn.has(r.end_node)),
     };
@@ -2741,6 +2768,12 @@ function renderLegend() {
     html += `<div class="row"><span class="chip neg" title="Pale nodes marked ⊘ and red relationships belong to negative copies, which should not match the query">` +
       `<img src="${NEG_ICON}" alt="" /> negative cop${negCount === 1 ? 'y' : 'ies'} <span class="n">${negCount}</span></span></div>`;
   }
+  const optCount = [...graph.nodes.keys()].filter(id => origins.nodes.get(id)?.optional).length
+    + [...graph.rels.keys()].filter(id => origins.rels.get(id)?.optional).length;
+  if (optCount) {
+    html += `<div class="row"><span class="chip opt" title="Elements marked ? only appear in OPTIONAL MATCH patterns: the query still returns rows without them">` +
+      `<img src="${OPT_ICON}" alt="" /> optional <span class="n">${optCount}</span></span></div>`;
+  }
   if (tc.size) {
     html += '<div class="row">';
     tc.forEach((c, t) => { html += `<span class="chip rel">${esc(t)} <span class="n">${c}</span></span>`; });
@@ -2766,6 +2799,7 @@ function inspect(kind, nvlId) {
   const o = (kind === 'node' ? origins.nodes : origins.rels).get(id);
   let originHtml = '';
   if (o?.var) originHtml += `<div class="origin">Query variable <span class="var-badge">${esc(o.var)}</span></div>`;
+  if (o?.optional) originHtml += '<div class="origin opt">Only in OPTIONAL MATCH patterns</div>';
   if (o?.neg) {
     const desc = sampleInfo.negatives.find(n => n.copy === o.neg)?.desc;
     originHtml += `<div class="origin neg">Negative copy ${o.neg}${desc ? ': ' + esc(desc) : ''}</div>`;
