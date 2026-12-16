@@ -2606,21 +2606,23 @@ function nodeCaption(n) {
   return txt.length > 22 ? txt.slice(0, 20) + '…' : txt;
 }
 
-const NEG_ICON = 'data:image/svg+xml,' + encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#fff" stroke="#d6453d" stroke-width="3"/>' +
-  '<path d="M5 19 19 5" stroke="#d6453d" stroke-width="3"/></svg>');
-const NEG_REL_COLOR = '#e28a84';
+// explicit width/height: without an intrinsic size Firefox draws SVG images as 300×150 and squashes them
+const svgIcon = (size, body) => 'data:image/svg+xml,' + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${body}</svg>`);
+const NEG_GLYPH = (cx, cy) => `<circle cx="${cx}" cy="${cy}" r="10" fill="#fff" stroke="#d6453d" stroke-width="3"/>` +
+  `<path d="M${cx - 7} ${cy + 7} ${cx + 7} ${cy - 7}" stroke="#d6453d" stroke-width="3"/>`;
 const OPT_GLYPH = (cx, cy) => `<circle cx="${cx}" cy="${cy}" r="10" fill="#fff" stroke="#1765c1" stroke-width="3"/>` +
   `<path d="M${cx - 3.2} ${cy - 2.6}a3.4 3.4 0 1 1 4.6 3.2c-1 .4-1.4 1-1.4 2v.8" fill="none" stroke="#1765c1" stroke-width="2.6" stroke-linecap="round"/>` +
   `<circle cx="${cx}" cy="${cy + 5.6}" r="1.6" fill="#1765c1"/>`;
-const svgIcon = (vb, body) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}">${body}</svg>`);
-const OPT_ICON = svgIcon('0 0 24 24', OPT_GLYPH(12, 12));
+const NEG_ICON = svgIcon(24, NEG_GLYPH(12, 12));
+const NEG_REL_COLOR = '#e28a84';
+const OPT_ICON = svgIcon(24, OPT_GLYPH(12, 12));
 // an element that is both optional and in a negative copy gets both marks side by side
-const OPT_NEG_ICON = svgIcon('0 0 48 48', OPT_GLYPH(12, 24) +
-  '<circle cx="36" cy="24" r="10" fill="#fff" stroke="#d6453d" stroke-width="3"/><path d="M29 31 43 17" stroke="#d6453d" stroke-width="3"/>');
+const OPT_NEG_ICON = svgIcon(48, OPT_GLYPH(12, 24) + NEG_GLYPH(36, 24));
 function marks(o, kind) {
   if (!o?.neg && !o?.optional) return {};
-  if (kind === 'rel') return o.optional ? { overlayIcon: { url: OPT_ICON, position: [0, -1.4], size: 1.1 } } : {};
+  // relationship captions sit on one side of the line: the mark goes on the other side
+  if (kind === 'rel') return o.optional ? { overlayIcon: { url: OPT_ICON, position: [0, 1.4], size: 1.6 } } : {};
   if (o.neg && o.optional) return { overlayIcon: { url: OPT_NEG_ICON, position: [0.55, -0.75], size: 0.8 } };
   return { overlayIcon: { url: o.neg ? NEG_ICON : OPT_ICON, position: [0.75, -0.75], size: 0.45 } };
 }
