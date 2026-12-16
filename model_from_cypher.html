@@ -572,6 +572,16 @@ const ModelFromCypher = (() => {
       if (e - s === 3 && t.t === 'id' && isP(toks[s + 1], '.') && toks[s + 2].t === 'id') {
         return { kind: 'prop', v: t.v, p: toks[s + 2].v, at: s };
       }
+      // an expression over query variables (UNWIND x, WITH … AS y, n.prop inside a call) has no value outside the query
+      for (let k = s; k < e; k++) {
+        const x = toks[k];
+        if (x.t !== 'id' || isP(toks[k - 1], '.') || isP(toks[k + 1], ':')) continue;
+        if (!x.q && KEYWORDS.has(x.u)) continue;
+        let j = k;
+        while (isP(toks[j + 1], '.') && toks[j + 2]?.t === 'id') j += 2;
+        if (isP(toks[j + 1], '(')) { k = j; continue; }
+        return null;
+      }
       const last = toks[e - 1];
       const cy = src.slice(t.pos, last.pos + last.raw.length);
       let fn = t.t === 'id' ? t.u : '';
@@ -1410,6 +1420,16 @@ const ModelFromCypher = (() => {
     return null;
   }
 
+  // value for a parameter not compared to any property, guessed from its name
+  function paramByName(name) {
+    const n = name.replace(/^p(?=[A-Z])/, '');
+    if (/digits/i.test(n)) return 8;
+    if (/(number|num|count|size|length|max|min|limit|top|offset|skip|page|days|hours|minutes|depth|level|threshold)$|^(max|min|num|nb)[A-Z_]?/i.test(n)) return 10;
+    if (/^(is|has|include|with|enable|show|only)[A-Z_]/.test(n) || /flag$/i.test(n)) return true;
+    if (/(list|ids|codes|types|names|values|items)$/i.test(n)) return ['a', 'b', 'c'];
+    return `${n}_1`;
+  }
+
   function buildSample(model, copies, negCopies = 0) {
     copies = Math.max(1, Math.min(20, copies | 0 || 1));
     negCopies = Math.max(0, Math.min(20, negCopies | 0));
@@ -1452,7 +1472,7 @@ const ModelFromCypher = (() => {
       else if (info.ctx === 'skip') params[name] = 0;
       else if (info.ctx === 'list' || info.ctx === 'in') params[name] = info.hints.length ? [gen({ kind: 'node', idx: 0, alts: [[]] }, info.hints[0], 0, { json: true }).js] : [1, 2, 3];
       else if (info.hints.length) params[name] = gen({ kind: 'node', idx: 0, alts: [[]] }, info.hints[0], 0, { json: true }).js;
-      else params[name] = null;
+      else params[name] = paramByName(name);
     }
 
     // variable names
@@ -1798,6 +1818,16 @@ const ModelFromCypher = (() => {
   // ---------------------------------------------------------------- obfuscated literals
   // Query logs with obfuscated literals show every literal as a run of asterisks (******).
   // Replace each one with a value that fits its context, so the query parses and the sample data matches it.
+  // sample literals for obfuscated function arguments, by argument position
+  const FN_ARGS = {
+    DATE: ["'2024-01-15'"], DATETIME: ["'2024-01-15T10:00:00Z'"], LOCALDATETIME: ["'2024-01-15T10:00:00'"],
+    TIME: ["'10:00:00Z'"], LOCALTIME: ["'10:00:00'"], DURATION: ["'P1D'"],
+    TOINTEGER: ["'1'"], TOFLOAT: ["'1.5'"], TOBOOLEAN: ["'true'"],
+    SUBSTRING: [null, '0', '3'], LEFT: [null, '3'], RIGHT: [null, '3'], SPLIT: [null, "','"],
+    LPAD: [null, '8', "'0'"], RPAD: [null, '8', "' '"], RANGE: ['0', '10', '1'], ROUND: [null, '2'],
+    REPLACE: [null, "'a'", "'b'"], ATAN2: ['1', '1'],
+  };
+
   function deobfuscate(src) {
     const toks = tokenize(src);
     const runs = [];
@@ -1887,11 +1917,19 @@ const ModelFromCypher = (() => {
         if (isP(toks[k], '[') && isKw(toks[k - 1], 'IN')) return forOp('=', propRef(k - 2), idx);
       }
 
-      // temporal / conversion function argument
-      if (isP(p1, '(') && p2?.t === 'id') {
-        const fnArg = { DATE: "'2024-01-15'", DATETIME: "'2024-01-15T10:00:00Z'", LOCALDATETIME: "'2024-01-15T10:00:00'",
-          TIME: "'10:00:00Z'", LOCALTIME: "'10:00:00'", DURATION: "'P1D'", TOINTEGER: "'1'", TOFLOAT: "'1.5'", TOBOOLEAN: "'true'" }[p2.u];
-        if (fnArg) return fnArg;
+      // function argument, typed by function and position
+      if (isP(p1, '(') || isP(p1, ',')) {
+        let k = s - 1, d = 0, idx = 0;
+        while (k >= 0) {
+          const t = toks[k];
+          if (isP(t, ')') || isP(t, ']') || isP(t, '}')) d++;
+          else if (isP(t, '(') || isP(t, '[') || isP(t, '{')) { if (d === 0) break; d--; }
+          else if (isP(t, ',') && d === 0) idx++;
+          k--;
+        }
+        const fn = isP(toks[k], '(') && toks[k - 1]?.t === 'id' ? toks[k - 1].u : '';
+        const arg = FN_ARGS[fn]?.[idx];
+        if (arg) return arg;
       }
       return "'value'";
     }
